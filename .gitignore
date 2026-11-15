@@ -1,0 +1,20 @@
+# Environment files and local virtual environments
+.env
+.venv/
+**/.venv/
+
+# Python caches and test output
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node.js dependencies and build artifacts
+node_modules/
+**/node_modules/
+dist/
+
+# Trained model weights
+*.pt
+*.pth
+*.onnx
