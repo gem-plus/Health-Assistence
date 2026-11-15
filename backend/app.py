@@ -1,8 +1,11 @@
 """FastAPI application entry point."""
+from dotenv import load_dotenv
 
 from fastapi import FastAPI
 
 from routes import assess, chat, image_screen
+
+load_dotenv(override=True)
 
 app = FastAPI(
     title="Health Screening Assistant API",
