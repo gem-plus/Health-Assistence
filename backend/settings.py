@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     )
 
     llm_api_key: str | None = None
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    llm_models: str = ""
     model_service_url: str | None = None
     model_service_api_key: str | None = None
     allowed_origins: str = "http://localhost:5173"
@@ -24,6 +26,11 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         """Return a trimmed list of origins configured in ALLOWED_ORIGINS."""
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
+    @property
+    def llm_model_list(self) -> list[str]:
+        """Return LLM model IDs in the configured failover order."""
+        return [model.strip() for model in self.llm_models.split(",") if model.strip()]
 
 
 def get_settings() -> Settings:

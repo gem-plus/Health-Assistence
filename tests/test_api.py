@@ -32,7 +32,7 @@ def test_health_check_returns_ok() -> None:
 
 
 def test_unimplemented_routes_return_501() -> None:
-    for path in ("/chat", "/assess"):
+    for path in ("/assess",):
         response = client.post(path)
 
         assert response.status_code == 501

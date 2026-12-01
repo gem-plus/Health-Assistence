@@ -92,8 +92,8 @@ requirements with a bare `pip freeze` from a shared environment.
  
 Defined in `.env.example` (placeholders only). Real values live in `.env`
 locally and in Render's dashboard. Never commit `.env`.
-`LLM_API_KEY`, `MODEL_SERVICE_URL`, `MODEL_SERVICE_API_KEY`,
-`ALLOWED_ORIGINS`, `ENVIRONMENT`.
+`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODELS`, `MODEL_SERVICE_URL`,
+`MODEL_SERVICE_API_KEY`, `ALLOWED_ORIGINS`, `ENVIRONMENT`.
  
 ## Boundaries and constraints
  
