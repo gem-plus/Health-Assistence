@@ -36,17 +36,28 @@ SUMMARY = {
 }
 
 
-def _configure_llm(monkeypatch, handler) -> None:
+def _configure_llm(monkeypatch, handler, models: str = "first-model,second-model") -> None:
     """Configure settings and a mock upstream transport for one test."""
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/api/v1")
-    monkeypatch.setenv("LLM_MODELS", "first-model,second-model")
+    monkeypatch.setenv("LLM_MODELS", models)
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
         llm_client,
         "create_llm_client",
         lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
     )
+
+
+def _mock_sleep(monkeypatch) -> list[float]:
+    """Capture retry delays without waiting during tests."""
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    return delays
 
 
 def _completion(content: object, model: str = "first-model") -> httpx.Response:
@@ -58,8 +69,8 @@ def test_valid_conversation_returns_follow_up_and_models_body(monkeypatch) -> No
         body = json.loads(request.content)
         assert request.url == "https://llm.example/api/v1/chat/completions"
         assert request.headers["Authorization"] == "Bearer test-key"
-        assert body["models"] == ["first-model", "second-model"]
-        assert "model" not in body
+        assert body["model"] == "first-model"
+        assert "models" not in body
         return _completion(json.dumps(FOLLOW_UP))
 
     _configure_llm(monkeypatch, handler)
@@ -83,14 +94,16 @@ def test_complete_info_returns_summary(monkeypatch) -> None:
 
 def test_invalid_json_then_valid_response_retries_once(monkeypatch) -> None:
     calls = 0
+    delays = _mock_sleep(monkeypatch)
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
+        body = json.loads(request.content)
+        assert body["model"] == "first-model"
         if calls == 1:
             return _completion("not json")
-        body = json.loads(request.content)
-        assert body["messages"][-1]["content"] == "Return valid JSON only, matching the required schema."
+        assert body["messages"][-1]["content"] == "I have pain."
         return _completion(json.dumps(FOLLOW_UP))
 
     _configure_llm(monkeypatch, handler)
@@ -98,30 +111,122 @@ def test_invalid_json_then_valid_response_retries_once(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert calls == 2
+    assert delays == [5]
 
 
 def test_invalid_json_twice_returns_generic_502(monkeypatch) -> None:
-    _configure_llm(monkeypatch, lambda request: _completion("not json"))
+    delays = _mock_sleep(monkeypatch)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return _completion("not json")
+
+    _configure_llm(monkeypatch, handler)
 
     response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
 
     assert response.status_code == 502
     assert "not json" not in response.text
+    assert calls == 3
+    assert delays == [5]
 
 
-def test_timeout_and_http_error_return_generic_502(monkeypatch) -> None:
+def test_invalid_schema_retries_primary_then_uses_fallback(monkeypatch) -> None:
+    delays = _mock_sleep(monkeypatch)
+    models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        if len(models) < 3:
+            return _completion(
+                json.dumps(
+                    {
+                        "reply": "Incomplete response",
+                        "needs_more_info": "not a boolean",
+                        "symptom_summary": None,
+                    }
+                )
+            )
+        return _completion(json.dumps(FOLLOW_UP), model=model)
+
+    _configure_llm(monkeypatch, handler)
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
+
+    assert response.status_code == 200
+    assert models == ["first-model", "first-model", "second-model"]
+    assert delays == [5]
+
+
+def test_primary_failure_retries_then_uses_fallback_model(monkeypatch) -> None:
+    delays = _mock_sleep(monkeypatch)
+    models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        if len(models) < 3:
+            return httpx.Response(503)
+        return _completion(json.dumps(FOLLOW_UP), model=model)
+
+    _configure_llm(monkeypatch, handler)
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
+
+    assert response.status_code == 200
+    assert models == ["first-model", "first-model", "second-model"]
+    assert delays == [5]
+
+
+def test_primary_failure_without_fallback_returns_generic_502(monkeypatch) -> None:
+    delays = _mock_sleep(monkeypatch)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503)
+
+    _configure_llm(monkeypatch, handler, models="first-model")
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == llm_client.GENERIC_UPSTREAM_MESSAGE
+    assert calls == 2
+    assert delays == [5]
+
+
+def test_timeout_and_http_error_return_generic_502(monkeypatch, caplog) -> None:
+    delays = _mock_sleep(monkeypatch)
+    timeout_calls = 0
+
     def timeout_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal timeout_calls
+        timeout_calls += 1
         raise httpx.ReadTimeout("private upstream details", request=request)
 
     _configure_llm(monkeypatch, timeout_handler)
     timeout_response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
     assert timeout_response.status_code == 502
     assert "private upstream details" not in timeout_response.text
+    assert timeout_calls == 3
 
-    _configure_llm(monkeypatch, lambda request: httpx.Response(500, text="private upstream details"))
+    http_calls = 0
+
+    def http_error_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        return httpx.Response(500, text="private upstream details")
+
+    _configure_llm(monkeypatch, http_error_handler)
     error_response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
     assert error_response.status_code == 502
     assert "private upstream details" not in error_response.text
+    assert http_calls == 3
+    assert "private upstream details" not in caplog.text
+    assert "model=second-model" in caplog.text
+    assert delays == [5, 5]
 
 
 def test_emergency_phrase_skips_llm(monkeypatch) -> None:

@@ -82,11 +82,6 @@ async def chat(request: ChatRequest) -> SymptomChatResponse:
             [message.model_dump() for message in request.messages]
         )
     except LLMServiceError as error:
-        print(
-            "Symptom intake failed:",
-            repr(error.__cause__),
-        )
-    
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=GENERIC_UPSTREAM_MESSAGE,

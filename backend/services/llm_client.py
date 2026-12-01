@@ -1,5 +1,6 @@
 """Client for the external symptom-intake LLM service."""
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -91,29 +92,20 @@ async def _post_completion(
     started_at = perf_counter()
     status_code: int | None = None
     model: str | None = None
-
     try:
         response = await client.post(endpoint, headers=headers, json=body)
         status_code = response.status_code
         response.raise_for_status()
         content, model = _response_content(response.json())
         return content
-
     except httpx.HTTPStatusError as error:
         logger.error(
-            "OpenRouter HTTP error: status=%s body=%s",
+            "OpenRouter HTTP error: status=%s",
             error.response.status_code,
-            error.response.text[:1000],
         )
         raise LLMServiceError from error
-    
     except (httpx.HTTPError, ValueError) as error:
-        logger.exception(
-            "LLM request failed: %s",
-            type(error).__name__,
-        )
         raise LLMServiceError from error
-    
     finally:
         latency_ms = round((perf_counter() - started_at) * 1000)
         logger.info(
@@ -122,11 +114,48 @@ async def _post_completion(
             latency_ms,
             model,
         )
-        
+
+
+async def _request_model(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    headers: dict[str, str],
+    messages: list[dict[str, str]],
+    model: str,
+) -> SymptomChatResponse:
+    body: dict[str, object] = {
+        "messages": messages,
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": 600,
+        "response_format": {"type": "json_object"},
+    }
+    content = await _post_completion(client, endpoint, headers, body)
+    try:
+        return SymptomChatResponse.model_validate(json.loads(content))
+    except (json.JSONDecodeError, ValidationError) as error:
+        raise LLMServiceError from error
+
+
+def _log_attempt_failure(model: str, attempt: int, error: LLMServiceError) -> None:
+    cause = error.__cause__ or error
+    status_code = (
+        cause.response.status_code if isinstance(cause, httpx.HTTPStatusError) else None
+    )
+    logger.error(
+        "llm_attempt_failed model=%s attempt=%s error_type=%s status=%s",
+        model,
+        attempt,
+        type(cause).__name__,
+        status_code,
+    )
+
+
 async def request_symptom_intake(conversation: list[dict[str, str]]) -> SymptomChatResponse:
     """Request and validate structured symptom intake from the external LLM."""
     settings = get_settings()
     if not settings.llm_api_key or not settings.llm_model_list:
+        logger.error("LLM request unavailable: API key or model configuration is missing")
         raise LLMServiceError
 
     endpoint = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
@@ -135,31 +164,22 @@ async def request_symptom_intake(conversation: list[dict[str, str]]) -> SymptomC
         {"role": "system", "content": _system_prompt()},
         *conversation,
     ]
-    body: dict[str, object] = {
-        "messages": messages,
-        "models": settings.llm_model_list,
-        "temperature": 0.2,
-        "max_tokens": 600,
-        "response_format": {"type": "json_object"},
-    }
 
     async with create_llm_client(httpx.Timeout(30.0)) as client:
-        for attempt in range(2):
-            content = await _post_completion(client, endpoint, headers, body)
-            try:
-                return SymptomChatResponse.model_validate(json.loads(content))
-            except (json.JSONDecodeError, ValidationError):
-                if attempt == 1:
-                    raise LLMServiceError
-                body = {
-                    **body,
-                    "messages": [
-                        *messages,
-                        {
-                            "role": "user",
-                            "content": "Return valid JSON only, matching the required schema.",
-                        },
-                    ],
-                }
+        for model_index, model in enumerate(settings.llm_model_list[:2]):
+            attempts = 2 if model_index == 0 else 1
+            for attempt in range(1, attempts + 1):
+                if model_index == 0 and attempt == 2:
+                    await asyncio.sleep(5)
+                try:
+                    return await _request_model(
+                        client,
+                        endpoint,
+                        headers,
+                        messages,
+                        model,
+                    )
+                except LLMServiceError as error:
+                    _log_attempt_failure(model, attempt, error)
 
     raise LLMServiceError
