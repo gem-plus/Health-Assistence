@@ -82,20 +82,38 @@ def _response_content(payload: object) -> tuple[str, str | None]:
 
 
 async def _post_completion(
-    client: httpx.AsyncClient, endpoint: str, headers: dict[str, str], body: dict[str, object]
+    client: httpx.AsyncClient,
+    endpoint: str,
+    headers: dict[str, str],
+    body: dict[str, object],
 ) -> str:
     """Post one completion request and return its content without logging private text."""
     started_at = perf_counter()
     status_code: int | None = None
     model: str | None = None
+
     try:
         response = await client.post(endpoint, headers=headers, json=body)
         status_code = response.status_code
         response.raise_for_status()
         content, model = _response_content(response.json())
         return content
-    except (httpx.HTTPError, ValueError) as error:
+
+    except httpx.HTTPStatusError as error:
+        logger.error(
+            "OpenRouter HTTP error: status=%s body=%s",
+            error.response.status_code,
+            error.response.text[:1000],
+        )
         raise LLMServiceError from error
+    
+    except (httpx.HTTPError, ValueError) as error:
+        logger.exception(
+            "LLM request failed: %s",
+            type(error).__name__,
+        )
+        raise LLMServiceError from error
+    
     finally:
         latency_ms = round((perf_counter() - started_at) * 1000)
         logger.info(
@@ -104,8 +122,7 @@ async def _post_completion(
             latency_ms,
             model,
         )
-
-
+        
 async def request_symptom_intake(conversation: list[dict[str, str]]) -> SymptomChatResponse:
     """Request and validate structured symptom intake from the external LLM."""
     settings = get_settings()
