@@ -152,3 +152,7 @@ Prefer the option that (1) keeps the "screening aid, not diagnosis" framing
 intact, (2) keeps services lightweight, (3) is easiest to explain in a
 viva/demo. If blocked or a task conflicts with a boundary above, stop and ask.
  
+## Git & Github
+
+- Always give a detailed commit msg after changing / updating any file .
+- Never commit your self . Commit is to be done by Human if any uncommited file be changing by agent always stop and warn about potential erasure of uncommited changes.

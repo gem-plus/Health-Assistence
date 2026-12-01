@@ -1,10 +1,10 @@
 """Routes that proxy image screening requests to the model service."""
 
-import os
-
 import httpx
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
+
+from settings import get_settings
 
 router = APIRouter(prefix="/image-screen", tags=["image-screen"])
 
@@ -144,8 +144,9 @@ async def image_screen(file: UploadFile = File(...)) -> ImageScreenResponse:
             detail="The upload content does not match its declared JPEG or PNG type.",
         )
 
-    model_service_url = os.getenv("MODEL_SERVICE_URL")
-    model_service_api_key = os.getenv("MODEL_SERVICE_API_KEY")
+    settings = get_settings()
+    model_service_url = settings.model_service_url
+    model_service_api_key = settings.model_service_api_key
     if not model_service_url or not model_service_api_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -1,15 +1,27 @@
-"""Smoke tests for the initial API contract."""
+"""Unit and integration tests for the API contract."""
 
 from pathlib import Path
 import sys
 
+import httpx
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from main import app  # noqa: E402
+from routes import image_screen  # noqa: E402
 
 client = TestClient(app)
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"test image content"
+PROBABILITIES = {
+    "akiec": 0.02,
+    "bcc": 0.03,
+    "bkl": 0.05,
+    "df": 0.01,
+    "mel": 0.72,
+    "nv": 0.15,
+    "vasc": 0.02,
+}
 
 
 def test_health_check_returns_ok() -> None:
@@ -20,7 +32,117 @@ def test_health_check_returns_ok() -> None:
 
 
 def test_unimplemented_routes_return_501() -> None:
-    for path in ("/chat", "/image-screen", "/assess"):
+    for path in ("/chat", "/assess"):
         response = client.post(path)
 
         assert response.status_code == 501
+
+
+def test_parse_model_response_selects_top_class() -> None:
+    result = image_screen.parse_model_response({"probabilities": PROBABILITIES})
+
+    assert result.top_class == "mel"
+    assert result.probabilities == PROBABILITIES
+
+
+def test_image_screen_forwards_valid_upload_to_mock_service(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://model.example/predict"
+        assert request.headers["Authorization"] == "Bearer test-key"
+        assert b'name="file"' in request.content
+        return httpx.Response(200, json={"probabilities": PROBABILITIES})
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example/")
+    monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        image_screen,
+        "create_model_service_client",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.post(
+        "/image-screen",
+        files={"file": ("lesion.png", PNG_BYTES, "image/png")},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"probabilities": PROBABILITIES, "top_class": "mel"}
+
+
+def test_image_screen_rejects_unsupported_or_oversized_uploads() -> None:
+    unsupported = client.post(
+        "/image-screen",
+        files={"file": ("notes.txt", b"not an image", "text/plain")},
+    )
+    oversized = client.post(
+        "/image-screen",
+        files={
+            "file": (
+                "large.png",
+                PNG_BYTES + b"x" * image_screen.MAX_IMAGE_SIZE_BYTES,
+                "image/png",
+            )
+        },
+    )
+
+    assert unsupported.status_code == 415
+    assert oversized.status_code == 413
+
+
+def test_image_screen_retries_503_then_returns_safe_502(monkeypatch) -> None:
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(503)
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
+    monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        image_screen,
+        "create_model_service_client",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.post(
+        "/image-screen",
+        files={"file": ("lesion.png", PNG_BYTES, "image/png")},
+    )
+
+    assert request_count == 2
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "The model service is temporarily unavailable. Please try again shortly."
+    )
+
+
+def test_image_screen_retries_timeout_then_returns_safe_502(monkeypatch) -> None:
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        raise httpx.ReadTimeout("Model service timed out.", request=request)
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
+    monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        image_screen,
+        "create_model_service_client",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.post(
+        "/image-screen",
+        files={"file": ("lesion.png", PNG_BYTES, "image/png")},
+    )
+
+    assert request_count == 2
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "The model service timed out. Please try again shortly."
+    )
