@@ -1,15 +1,22 @@
-"""Application settings loaded from environment variables."""
+"""Application settings loaded from a .env file or process environment."""
 
 from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+# Load local development values once. Existing process variables (for example,
+# Render environment variables) take precedence and are not overwritten.
+load_dotenv(dotenv_path=ENV_FILE, override=False)
 
 
 class Settings(BaseSettings):
     """Runtime configuration for the orchestrator service."""
 
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[1] / ".env",
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
