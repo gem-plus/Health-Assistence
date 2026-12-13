@@ -5,6 +5,15 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-13 (v1-tuned-val)
+
+- Updated `THRESHOLDS_VERSION` from `"v1-placeholder"` to `"v1-tuned-val"` based on the 1,502-image validation set of the baseline ResNet18:
+  - `MEL_FLAG`: `0.15` -> `0.15` — retained to favor sensitivity for melanoma screening at the moderate-risk review tier.
+  - `MEL_STRONG`: `0.40` -> `0.40` — retained to escalate higher-confidence melanoma pattern scores to the high-risk tier.
+  - `BCC_FLAG`: `0.25` -> `0.15` — lowered to catch more basal cell carcinoma cases for moderate-risk review without requiring top-class prediction.
+  - `BCC_STRONG`: `0.50` -> `0.50` — retained to reserve high-risk escalation for stronger basal cell carcinoma pattern scores.
+  - `AKIEC_FLAG`: `0.30` -> `0.15` — lowered to surface potential actinic keratosis / intraepithelial carcinoma patterns earlier at the moderate-risk tier.
+
 ### 2026-12-13
 
 - Implemented deterministic rule-based `POST /assess` fusion engine (`v1-placeholder`) combining image classification probabilities and structured symptom summaries without LLM or network calls.

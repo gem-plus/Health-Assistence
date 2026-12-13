@@ -156,3 +156,22 @@ viva/demo. If blocked or a task conflicts with a boundary above, stop and ask.
 
 - Always give a detailed commit msg after changing / updating any file .
 - Never commit your self . Commit is to be done by Human if any uncommited file be changing by agent always stop and warn about potential erasure of uncommited changes.
+
+## Frontend design rules
+
+- Before any UI work, read `frontend/DESIGN.md` and follow its tokens.
+  Do not invent new colors, fonts, or spacing outside it.
+- The "screening aid only, not a medical diagnosis" banner and the
+  disclaimer text are fixed. Design changes must never hide, shrink below
+  readable size, animate, or make them dismissible.
+- Risk levels (low/moderate/high/urgent) must never rely on color alone:
+  always pair color with a text label and an icon. Text contrast must meet
+  WCAG AA.
+- No animation, shaders or decorative effects on the chat, upload or results
+  screens. Decorative components (e.g. React Bits) are allowed only on the
+  landing page, at most 2, and must respect prefers-reduced-motion.
+- Before installing any UI library or component, list the new dependencies
+  and files it adds and wait for approval. Prefer components already in
+  the project.
+- After UI changes, run the interface-review skill on the diff and fix
+  accessibility issues before reporting done.
