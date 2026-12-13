@@ -1,7 +1,7 @@
 """Thresholds, class definitions, and copy constants for risk assessment."""
 
-# PLACEHOLDER values pending validation-set tuning; see CHANGELOG
-THRESHOLDS_VERSION = "v1-placeholder"
+# Chosen on the validation set (1,502 images) of the baseline ResNet18; see CHANGELOG.
+THRESHOLDS_VERSION = "v1-tuned-val"
 
 MODEL_CLASSES: tuple[str, ...] = ("akiec", "bcc", "bkl", "df", "mel", "nv", "vasc")
 PROB_SUM_MIN = 0.98
@@ -9,9 +9,9 @@ PROB_SUM_MAX = 1.02
 
 MEL_FLAG = 0.15
 MEL_STRONG = 0.40
-BCC_FLAG = 0.25
+BCC_FLAG = 0.15
 BCC_STRONG = 0.50
-AKIEC_FLAG = 0.30
+AKIEC_FLAG = 0.15
 UNCERTAIN_TOP_PROB = 0.50
 
 CLASS_DISPLAY_NAMES: dict[str, str] = {
