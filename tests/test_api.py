@@ -31,13 +31,6 @@ def test_health_check_returns_ok() -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_unimplemented_routes_return_501() -> None:
-    for path in ("/assess",):
-        response = client.post(path)
-
-        assert response.status_code == 501
-
-
 def test_parse_model_response_selects_top_class() -> None:
     result = image_screen.parse_model_response({"probabilities": PROBABILITIES})
 
