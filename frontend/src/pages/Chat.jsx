@@ -3,9 +3,29 @@ import { sendChat } from "../api/client";
 
 const MAX_MESSAGE_CHARS = 2000;
 const SLOW_SERVER_DELAY_MS = 5000;
+const NEAR_BOTTOM_THRESHOLD_PX = 80;
+const MAX_TEXTAREA_HEIGHT_PX = 150;
 
 const LOCAL_GREETING =
   "Hello. Please describe your symptom — including where it is, how long it has been present, and whether it has changed recently.";
+
+function getScrollBehavior() {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    return "auto";
+  }
+  return "smooth";
+}
+
+function checkIsNearBottom(container) {
+  return (
+    container.scrollHeight - container.scrollTop - container.clientHeight <=
+    NEAR_BOTTOM_THRESHOLD_PX
+  );
+}
 
 function InfoIcon() {
   return (
@@ -79,9 +99,15 @@ function Chat() {
   const [errorMessage, setErrorMessage] = useState("");
   const [symptomSummary, setSymptomSummary] = useState(null);
   const [showComingSoon, setShowComingSoon] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const slowTimerRef = useRef(null);
   const nextIdRef = useRef(1);
+  const scrollContainerRef = useRef(null);
+  const textareaRef = useRef(null);
+  const isNearBottomRef = useRef(true);
+  const hasMountedRef = useRef(false);
+  const wasLoadingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -90,6 +116,72 @@ function Chat() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) {
+      return;
+    }
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(
+      textarea.scrollHeight,
+      MAX_TEXTAREA_HEIGHT_PX,
+    )}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    if (isNearBottomRef.current) {
+      scrollToBottom();
+    } else {
+      setShowJumpToLatest(true);
+    }
+  }, [turns.length, isLoading, errorMessage, symptomSummary]);
+
+  useEffect(() => {
+    if (wasLoadingRef.current && !isLoading) {
+      textareaRef.current?.focus();
+    }
+    wasLoadingRef.current = isLoading;
+  }, [isLoading]);
+
+  function scrollToBottom(behavior = getScrollBehavior()) {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    const targetTop = container.scrollHeight;
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({ top: targetTop, behavior });
+    } else {
+      container.scrollTop = targetTop;
+    }
+    isNearBottomRef.current = true;
+    setShowJumpToLatest(false);
+  }
+
+  function handleScroll() {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    const nearBottom = checkIsNearBottom(container);
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setShowJumpToLatest(false);
+    }
+  }
+
+  function handleJumpToLatest() {
+    scrollToBottom();
+  }
 
   function clearSlowTimer() {
     if (slowTimerRef.current !== null) {
@@ -189,160 +281,181 @@ function Chat() {
     input.length > MAX_MESSAGE_CHARS;
 
   return (
-    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+    <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
       {/* Persistent, non-dismissible, non-animated screening disclaimer */}
-      <aside
-        aria-label="Screening aid disclaimer"
-        className="border-b border-hairline bg-canvas-parchment px-md py-sm sm:px-lg"
-      >
-        <div className="mx-auto flex max-w-editorial items-center gap-sm">
-          <InfoIcon />
-          <p className="text-caption-strong text-ink">
-            Screening aid only, not a medical diagnosis.
-          </p>
-        </div>
-      </aside>
+      <div className="shrink-0">
+        <aside
+          aria-label="Screening aid disclaimer"
+          className="border-b border-hairline bg-canvas-parchment px-md py-sm sm:px-lg"
+        >
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-sm">
+            <InfoIcon />
+            <p className="text-caption-strong text-ink">
+              Screening aid only, not a medical diagnosis.
+            </p>
+          </div>
+        </aside>
 
-      <header className="border-b border-hairline bg-canvas px-md py-md sm:px-lg">
-        <div className="mx-auto max-w-editorial">
-          <h1 className="font-display text-tagline text-ink sm:text-display-md">
-            Symptom Screening Chat
-          </h1>
-          <p className="mt-xxs text-caption text-ink-muted-80">
-            Conversation stays in memory only and is cleared when you leave this page.
-          </p>
-        </div>
-      </header>
+        <header className="border-b border-hairline bg-canvas px-md py-sm sm:px-lg sm:py-md">
+          <div className="mx-auto w-full max-w-3xl">
+            <h1 className="font-display text-tagline text-ink sm:text-display-md">
+              Symptom Screening Chat
+            </h1>
+            <p className="mt-xxs text-caption text-ink-muted-80">
+              Conversation stays in memory only and is cleared when you leave this page.
+            </p>
+          </div>
+        </header>
+      </div>
 
-      <main className="mx-auto flex w-full max-w-editorial flex-1 flex-col px-md py-lg sm:px-lg">
+      <main className="relative flex min-h-0 flex-1 flex-col">
         <div
+          ref={scrollContainerRef}
           role="log"
           aria-live="polite"
-          aria-label="Symptom screening messages"
-          className="flex flex-1 flex-col gap-md"
+          aria-label="Conversation"
+          tabIndex={0}
+          onScroll={handleScroll}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-focus"
         >
-          {/* Local greeting (never sent to /chat) */}
-          <div className="flex justify-start">
-            <div className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
-              <p className="text-caption-strong text-ink-muted-80">Assistant</p>
-              <p className="mt-xxs whitespace-pre-wrap">{LOCAL_GREETING}</p>
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-md px-md py-lg sm:px-lg">
+            {/* Local greeting (never sent to /chat) */}
+            <div className="flex justify-start">
+              <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
+                <p className="text-caption-strong text-ink-muted-80">Assistant</p>
+                <p className="mt-xxs whitespace-pre-wrap">{LOCAL_GREETING}</p>
+              </div>
             </div>
-          </div>
 
-          {turns.map((turn) => {
-            if (turn.role === "user") {
-              return (
-                <div key={turn.id} className="flex justify-end">
-                  <div className="max-w-[85%] rounded-lg bg-primary px-md py-sm text-body text-on-primary sm:max-w-[75%]">
-                    <p className="sr-only">You</p>
-                    <p className="whitespace-pre-wrap">{turn.content}</p>
+            {turns.map((turn) => {
+              if (turn.role === "user") {
+                return (
+                  <div key={turn.id} className="flex justify-end">
+                    <div className="max-w-[85%] break-words rounded-lg bg-primary px-md py-sm text-body text-on-primary sm:max-w-[75%]">
+                      <p className="sr-only">You</p>
+                      <p className="whitespace-pre-wrap">{turn.content}</p>
+                    </div>
                   </div>
-                </div>
-              );
-            }
+                );
+              }
 
-            if (turn.redFlags && turn.redFlags.length > 0) {
+              if (turn.redFlags && turn.redFlags.length > 0) {
+                return (
+                  <div key={turn.id} className="flex justify-start">
+                    <div
+                      role="alert"
+                      className="w-full max-w-[90%] break-words rounded-lg border-2 border-primary-on-dark bg-surface-tile-1 px-md py-md text-on-dark sm:max-w-[80%]"
+                    >
+                      <div className="flex items-center gap-xs">
+                        <EmergencyIcon />
+                        <span className="text-caption-strong text-primary-on-dark">
+                          Urgent Safety Alert
+                        </span>
+                      </div>
+                      <p className="mt-xs whitespace-pre-wrap text-body text-on-dark">
+                        {turn.content}
+                      </p>
+                      <p className="mt-xs text-caption text-body-muted">
+                        Flagged concern: {turn.redFlags.join(", ")}
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div key={turn.id} className="flex justify-start">
-                  <div
-                    role="alert"
-                    className="w-full max-w-[90%] rounded-lg border-2 border-primary-on-dark bg-surface-tile-1 px-md py-md text-on-dark sm:max-w-[80%]"
-                  >
-                    <div className="flex items-center gap-xs">
-                      <EmergencyIcon />
-                      <span className="text-caption-strong text-primary-on-dark">
-                        Urgent Safety Alert
-                      </span>
-                    </div>
-                    <p className="mt-xs whitespace-pre-wrap text-body text-on-dark">
-                      {turn.content}
+                  <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
+                    <p className="text-caption-strong text-ink-muted-80">
+                      Assistant
                     </p>
-                    <p className="mt-xs text-caption text-body-muted">
-                      Flagged concern: {turn.redFlags.join(", ")}
-                    </p>
+                    <p className="mt-xxs whitespace-pre-wrap">{turn.content}</p>
                   </div>
                 </div>
               );
-            }
+            })}
 
-            return (
-              <div key={turn.id} className="flex justify-start">
-                <div className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
-                  <p className="text-caption-strong text-ink-muted-80">
-                    Assistant
-                  </p>
-                  <p className="mt-xxs whitespace-pre-wrap">{turn.content}</p>
+            {isLoading && (
+              <div className="flex justify-start">
+                <div
+                  role="status"
+                  className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
+                >
+                  <p>Assistant is typing...</p>
+                  {isSlowServer && (
+                    <p className="mt-xxs text-caption text-ink">
+                      The server may be waking up, this can take up to a minute.
+                    </p>
+                  )}
                 </div>
               </div>
-            );
-          })}
+            )}
 
-          {isLoading && (
-            <div className="flex justify-start">
+            {errorMessage && (
               <div
-                role="status"
-                className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
               >
-                <p>Assistant is typing...</p>
-                {isSlowServer && (
-                  <p className="mt-xxs text-caption text-ink">
-                    The server may be waking up, this can take up to a minute.
-                  </p>
-                )}
+                <div className="flex min-w-0 items-center gap-xs">
+                  <ErrorIcon />
+                  <p className="break-words text-caption text-ink">{errorMessage}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={isLoading}
+                  className="min-h-[44px] shrink-0 rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
+                >
+                  Retry
+                </button>
               </div>
-            </div>
-          )}
+            )}
+
+            {symptomSummary && (
+              <section
+                aria-label="Symptom intake complete"
+                className="rounded-lg border border-hairline bg-canvas-parchment p-md"
+              >
+                <p className="text-body-strong text-ink">
+                  Thanks, I have what I need
+                </p>
+                <div className="mt-sm flex flex-wrap items-center gap-sm">
+                  <button
+                    type="button"
+                    onClick={() => setShowComingSoon(true)}
+                    className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
+                  >
+                    Continue
+                  </button>
+                  {showComingSoon && (
+                    <p role="status" className="text-caption text-ink-muted-80">
+                      Next step coming soon
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
         </div>
 
-        {errorMessage && (
-          <div
-            role="alert"
-            className="mt-lg flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
-          >
-            <div className="flex items-center gap-xs">
-              <ErrorIcon />
-              <p className="text-caption text-ink">{errorMessage}</p>
-            </div>
+        {showJumpToLatest && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-sm flex justify-center px-md">
             <button
               type="button"
-              onClick={handleRetry}
-              disabled={isLoading}
-              className="min-h-[44px] rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
+              onClick={handleJumpToLatest}
+              className="pointer-events-auto min-h-[44px] rounded-pill border border-hairline bg-canvas px-md py-xs text-caption-strong text-primary"
             >
-              Retry
+              Jump to latest
             </button>
           </div>
         )}
+      </main>
 
-        {symptomSummary && (
-          <section
-            aria-label="Symptom intake complete"
-            className="mt-lg rounded-lg border border-hairline bg-canvas-parchment p-md"
-          >
-            <p className="text-body-strong text-ink">
-              Thanks, I have what I need
-            </p>
-            <div className="mt-sm flex flex-wrap items-center gap-sm">
-              <button
-                type="button"
-                onClick={() => setShowComingSoon(true)}
-                className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
-              >
-                Continue
-              </button>
-              {showComingSoon && (
-                <p role="status" className="text-caption text-ink-muted-80">
-                  Next step coming soon
-                </p>
-              )}
-            </div>
-          </section>
-        )}
-
-        <form
-          onSubmit={handleFormSubmit}
-          className="mt-lg border-t border-hairline pt-md"
-        >
+      <form
+        onSubmit={handleFormSubmit}
+        className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg"
+      >
+        <div className="mx-auto w-full max-w-3xl">
           <label
             htmlFor="symptom-chat-input"
             className="block text-caption-strong text-ink"
@@ -350,15 +463,16 @@ function Chat() {
             Describe your symptom
           </label>
           <textarea
+            ref={textareaRef}
             id="symptom-chat-input"
-            rows={3}
+            rows={1}
             maxLength={MAX_MESSAGE_CHARS}
             value={input}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             disabled={isLoading}
             placeholder="Type your symptom details here..."
-            className="mt-xs w-full rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
+            className="mt-xs max-h-[150px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
           />
           <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
             <span className="text-caption text-ink-muted-80">
@@ -372,8 +486,8 @@ function Chat() {
               Send
             </button>
           </div>
-        </form>
-      </main>
+        </div>
+      </form>
     </div>
   );
 }
