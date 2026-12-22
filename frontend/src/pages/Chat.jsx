@@ -297,13 +297,21 @@ function Chat() {
         </aside>
 
         <header className="border-b border-hairline bg-canvas px-md py-sm sm:px-lg sm:py-md">
-          <div className="mx-auto w-full max-w-3xl">
-            <h1 className="font-display text-tagline text-ink sm:text-display-md">
-              Symptom Screening Chat
-            </h1>
-            <p className="mt-xxs text-caption text-ink-muted-80">
-              Conversation stays in memory only and is cleared when you leave this page.
-            </p>
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-sm">
+            <img
+              src="/logos/logo-transparent.avif"
+              alt=""
+              aria-hidden="true"
+              className="h-8 w-8 shrink-0 rounded-sm object-contain"
+            />
+            <div className="min-w-0">
+              <h1 className="font-display text-tagline text-ink sm:text-display-md">
+                Symptom Screening Chat
+              </h1>
+              <p className="mt-xxs text-caption text-ink-muted-80">
+                Conversation stays in memory only and is cleared when you leave this page.
+              </p>
+            </div>
           </div>
         </header>
       </div>
