@@ -6,7 +6,7 @@ import sys
 from fastapi.testclient import TestClient
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import app  # noqa: E402
 from risk import config  # noqa: E402
@@ -123,14 +123,14 @@ def test_corroboration_raises_moderate_by_one_step_capped_at_high() -> None:
 
 
 def test_emergency_red_flag_is_always_urgent() -> None:
-    emergency_category = next(iter(EMERGENCY_PHRASES.keys()))
     low_image = _probs(nv=0.95, bkl=0.05)
 
-    with_low_image = assess(low_image, _summary(red_flags=[emergency_category]))
-    symptoms_only = assess(None, _summary(red_flags=[emergency_category]))
+    for emergency_category in EMERGENCY_PHRASES:
+        with_low_image = assess(low_image, _summary(red_flags=[emergency_category]))
+        symptoms_only = assess(None, _summary(red_flags=[emergency_category]))
 
-    assert with_low_image.risk_level == RiskLevel.URGENT
-    assert symptoms_only.risk_level == RiskLevel.URGENT
+        assert with_low_image.risk_level == RiskLevel.URGENT
+        assert symptoms_only.risk_level == RiskLevel.URGENT
 
 
 def test_uncertain_image_adds_reason_and_never_lowers_level() -> None:

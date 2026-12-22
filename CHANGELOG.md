@@ -5,6 +5,16 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-22
+
+- Hardened the emergency guard in `POST /chat` (risk-communication copy and safety-net behavior):
+  - Normalized user text (lowercase, accent stripping, punctuation to spaces, collapsed whitespace) and matched `EMERGENCY_PHRASES` against both normalized and space-removed text to catch variants such as `"chestpain"`, `"chest  pain"`, and `"CHEST-PAIN!!"`.
+  - Expanded `EMERGENCY_PHRASES` with common urgent variants (`"crushing chest"`, `"heart attack"`, `"cant breathe"`, `"shortness of breath"`, `"coughing blood"`, alongside existing variants).
+  - Checked all user messages in the conversation on every turn (not only the latest message) and returned all matched category names in `symptom_summary.red_flags` with `needs_more_info=False`, skipping the LLM.
+  - Replaced the fixed emergency reply with `EMERGENCY_REPLY_TEMPLATE` instructing the user to contact emergency services (configurable via `EMERGENCY_NUMBER_TEXT`, defaulting to `"your local emergency number"`) or go to the nearest emergency department immediately and not to wait for this tool.
+  - Replaced the LLM reply text with the same fixed emergency reply when the LLM's `symptom_summary.red_flags` includes an emergency category, while preserving `symptom_summary`.
+  - Reason: reduce missed emergency triggers from formatting/punctuation variants or earlier conversation turns, and prevent a generic non-urgent reply from masking an emergency red flag.
+
 ### 2026-12-13 (v1-tuned-val)
 
 - Updated `THRESHOLDS_VERSION` from `"v1-placeholder"` to `"v1-tuned-val"` based on the 1,502-image validation set of the baseline ResNet18:

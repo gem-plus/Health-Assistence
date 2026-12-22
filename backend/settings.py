@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     model_service_api_key: str | None = None
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
+    emergency_number_text: str = "your local emergency number"
 
     @property
     def cors_origins(self) -> list[str]:
