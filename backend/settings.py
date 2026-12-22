@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
     emergency_number_text: str = "your local emergency number"
+    max_followup_questions: int = 4
 
     @property
     def cors_origins(self) -> list[str]:

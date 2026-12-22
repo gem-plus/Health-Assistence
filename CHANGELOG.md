@@ -5,6 +5,16 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-23
+
+- **Risk-communication change (explicit callout per `AGENTS.md`):** separated emergency red flags from neutral concerns in `POST /chat` and bumped `prompts/symptom_parser.md` to `v2`. The "screening aid only, not a medical diagnosis" disclaimer and fixed emergency reply are unchanged.
+  - `red_flags` is now sanitized server-side to contain only canonical emergency categories (`chest pain`, `trouble breathing`, `severe bleeding`, `loss of consciousness`, `thoughts of self-harm`); all other LLM values are dropped.
+  - Added `concerns: [str]` (default `[]`) to `SymptomSummary` for ordinary noteworthy findings such as `"recent darkening"`, `"bleeding"`, and `"bruise pain"`. `/assess` accepts `concerns` but ignores it for scoring, so concerns can never make `/assess` return `urgent`; urgent still requires an emergency category in `red_flags`.
+  - Added `emergency: bool` and `emergency_categories: [str]` to the `/chat` response. `emergency` is true only when the deterministic emergency guard matches or the sanitized LLM `red_flags` contain an emergency category; in those cases the reply is replaced with the fixed emergency text. Nothing else may set `emergency`.
+  - Prompt v2 restricts `red_flags` to emergency categories, requires location/duration/recent change/bleeding-ulceration-itching-pain before summarizing, combines related missing items into one question, treats greetings as no symptom information, stops asking once required fields are covered, and requires a neutral final reply (never urgent wording unless emergency is true).
+- Enforced the follow-up cap on the server with `MAX_FOLLOWUP_QUESTIONS` (default `4`, also documented in `backend/.env.example`). Submitted assistant messages are counted; at the cap with a user reply, the upstream request includes an extra system note requiring `needs_more_info=false` and a summary. A stubborn LLM is retried once, and persistent failure returns a neutral `FALLBACK_SUMMARY_REPLY` with an empty/null `SymptomSummary`. The retry path is bounded and cannot loop forever.
+- Reason: reserve urgent framing for true emergencies, stop ordinary skin findings from being treated as red flags, and prevent open-ended follow-up loops on free-tier hosting.
+
 ### 2026-12-22
 
 - Hardened the emergency guard in `POST /chat` (risk-communication copy and safety-net behavior):

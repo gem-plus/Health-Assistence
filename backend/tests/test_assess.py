@@ -52,6 +52,7 @@ def _summary(**overrides: object) -> SymptomSummary:
         "bleeding_or_ulceration": False,
         "itching_or_pain": False,
         "red_flags": [],
+        "concerns": [],
     }
     data.update(overrides)
     return SymptomSummary(**data)
@@ -200,6 +201,11 @@ def test_no_forbidden_words_across_input_grid() -> None:
         _summary(recent_change=True),
         _summary(bleeding_or_ulceration=True),
         _summary(recent_change=True, bleeding_or_ulceration=True, severity="severe"),
+        _summary(
+            recent_change=True,
+            bleeding_or_ulceration=True,
+            concerns=["recent darkening", "bleeding", "bruise pain"],
+        ),
         _summary(red_flags=["chest pain"]),
     ]
 
@@ -293,3 +299,70 @@ def test_assess_route_validation_errors_return_422() -> None:
 
     high_sum = _probs(nv=0.95, bkl=0.10)
     assert client.post("/assess", json={"image_probabilities": high_sum}).status_code == 422
+
+
+def test_assess_urgent_only_for_emergency_categories() -> None:
+    for emergency_category in EMERGENCY_PHRASES:
+        result = assess(
+            None,
+            _summary(
+                red_flags=[emergency_category],
+                concerns=["recent darkening", "bleeding"],
+            ),
+        )
+        assert result.risk_level == RiskLevel.URGENT
+
+    non_emergency = ["recent darkening", "bleeding", "bruise pain", "itching", "growing spot"]
+    neutral = assess(
+        None,
+        _summary(red_flags=non_emergency, concerns=non_emergency),
+    )
+    assert neutral.risk_level == RiskLevel.LOW
+
+    with_symptoms = assess(
+        None,
+        _summary(
+            recent_change=True,
+            bleeding_or_ulceration=True,
+            red_flags=non_emergency,
+            concerns=non_emergency,
+        ),
+    )
+    assert with_symptoms.risk_level == RiskLevel.HIGH
+
+
+def test_assess_accepts_optional_concerns_and_ignores_them_for_scoring() -> None:
+    summary_with_concerns = _summary(
+        recent_change=True,
+        bleeding_or_ulceration=True,
+        concerns=["recent darkening", "bleeding", "bruise pain"],
+    )
+    payload = summary_with_concerns.model_dump()
+
+    result = assess(None, summary_with_concerns)
+    assert result.risk_level == RiskLevel.HIGH
+    assert result.risk_level != RiskLevel.URGENT
+
+    response = client.post("/assess", json={"symptom_summary": payload})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["risk_level"] == "high"
+
+    without_concerns = {key: value for key, value in payload.items() if key != "concerns"}
+    response_without = client.post("/assess", json={"symptom_summary": without_concerns})
+    assert response_without.status_code == 200
+    assert response_without.json() == body
+
+    symptoms_only_concerns = client.post(
+        "/assess",
+        json={
+            "symptom_summary": {
+                **without_concerns,
+                "recent_change": False,
+                "bleeding_or_ulceration": False,
+                "concerns": ["recent darkening", "bleeding", "bruise pain"],
+            }
+        },
+    )
+    assert symptoms_only_concerns.status_code == 200
+    assert symptoms_only_concerns.json()["risk_level"] == "low"

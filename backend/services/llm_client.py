@@ -32,14 +32,17 @@ class SymptomSummary(BaseModel):
     bleeding_or_ulceration: bool | None
     itching_or_pain: bool | None
     red_flags: list[str]
+    concerns: list[str] = Field(default_factory=list)
 
 
 class SymptomChatResponse(BaseModel):
-    """Validated JSON response returned by the external LLM."""
+    """Validated JSON response returned by the external LLM and /chat route."""
 
     reply: str = Field(min_length=1, max_length=2000)
     needs_more_info: bool
     symptom_summary: SymptomSummary | None
+    emergency: bool = False
+    emergency_categories: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_summary_state(self) -> "SymptomChatResponse":
@@ -151,7 +154,10 @@ def _log_attempt_failure(model: str, attempt: int, error: LLMServiceError) -> No
     )
 
 
-async def request_symptom_intake(conversation: list[dict[str, str]]) -> SymptomChatResponse:
+async def request_symptom_intake(
+    conversation: list[dict[str, str]],
+    extra_system_note: str | None = None,
+) -> SymptomChatResponse:
     """Request and validate structured symptom intake from the external LLM."""
     settings = get_settings()
     if not settings.llm_api_key or not settings.llm_model_list:
@@ -162,8 +168,10 @@ async def request_symptom_intake(conversation: list[dict[str, str]]) -> SymptomC
     headers = {"Authorization": f"Bearer {settings.llm_api_key}"}
     messages: list[dict[str, str]] = [
         {"role": "system", "content": _system_prompt()},
-        *conversation,
     ]
+    if extra_system_note:
+        messages.append({"role": "system", "content": extra_system_note})
+    messages.extend(conversation)
 
     async with create_llm_client(httpx.Timeout(30.0)) as client:
         for model_index, model in enumerate(settings.llm_model_list[:2]):
