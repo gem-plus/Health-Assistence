@@ -61,9 +61,56 @@ FOLLOWUP_LIMIT_NOTE = (
     "symptom_summary now, using null for anything unknown. Do not ask another question."
 )
 FALLBACK_SUMMARY_REPLY = (
-    "Thanks, that is enough for me to summarize. Next you can add a photo of the spot, "
+    "Thanks, I have recorded your symptom details. Next you can add a photo of the spot, "
     "or skip this step."
 )
+INCOMPLETE_SUMMARY_REPLY_TEMPLATE = (
+    "Thanks. I could not collect everything ({fields}), so the result may be less "
+    "reliable. Next you can add a photo of the spot, or skip this step."
+)
+MAX_USER_MESSAGES_REPLY = (
+    "I still need a description of a symptom. Please start over and describe what you "
+    "are noticing, for example a skin spot, a rash, or pain."
+)
+MISSING_FIELDS_NOTE_TEMPLATE = (
+    "The previous summary left required information unknown: {fields}. "
+    "Ask ONE combined question to collect only those missing items, "
+    "with needs_more_info=true and symptom_summary=null."
+)
+MISSING_FIELDS_FOLLOWUP_TEMPLATE = (
+    "Could you help me fill in the remaining details: {fields}?"
+)
+
+# Trivial user turns never count as symptom descriptions or follow-up answers.
+# Stored in normalized form (lowercase, accents stripped, punctuation to spaces).
+TRIVIAL_MESSAGES: frozenset[str] = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "hii",
+        "hiya",
+        "sup",
+        "yo",
+        "hola",
+        "ok",
+        "okay",
+        "thanks",
+        "thank you",
+        "test",
+        "testing",
+        "who are you",
+        "what can you do",
+    }
+)
+
+# Required intake fields computed server-side from the final summary.
+REQUIRED_FIELD_LABELS: dict[str, str] = {
+    "body_location": "body location",
+    "duration": "duration",
+    "recent_change": "recent change",
+    "bleeding_or_ulceration / itching_or_pain": "bleeding or itching",
+}
 
 
 class ChatMessage(BaseModel):
@@ -162,7 +209,126 @@ def _empty_summary() -> SymptomSummary:
         itching_or_pain=None,
         red_flags=[],
         concerns=[],
+        missing_fields=[],
     )
+
+
+def _is_trivial_user_message(text: str) -> bool:
+    """Detect greetings, acknowledgements, tests, and non-letter messages."""
+    normalized = _normalize_text(text)
+    if len(normalized) < 3 or not any(char.isalpha() for char in normalized):
+        return True
+    return normalized in TRIVIAL_MESSAGES
+
+
+def _count_followups_asked(messages: list[ChatMessage]) -> int:
+    """Count assistant messages after the first non-trivial user message."""
+    for index, message in enumerate(messages):
+        if message.role == "user" and not _is_trivial_user_message(message.content):
+            return sum(
+                1 for later in messages[index + 1 :] if later.role == "assistant"
+            )
+    return 0
+
+
+def _is_unknown(value: object) -> bool:
+    """Treat null, blank, and unknown-like strings as missing user information."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return _normalize_text(value) in {
+            "",
+            "unknown",
+            "not sure",
+            "unsure",
+            "n a",
+            "na",
+        }
+    return False
+
+
+def _missing_required_fields(summary: SymptomSummary) -> list[str]:
+    """Compute missing required fields on the server, never from the LLM's claim."""
+    missing = [
+        field
+        for field in ("body_location", "duration", "recent_change")
+        if _is_unknown(getattr(summary, field))
+    ]
+    if _is_unknown(summary.bleeding_or_ulceration) and _is_unknown(
+        summary.itching_or_pain
+    ):
+        missing.append("bleeding_or_ulceration / itching_or_pain")
+    return missing
+
+
+def _with_missing_fields(summary: SymptomSummary | None) -> SymptomSummary | None:
+    """Attach server-computed missing_fields to a symptom summary."""
+    if summary is None:
+        return None
+    return summary.model_copy(update={"missing_fields": _missing_required_fields(summary)})
+
+
+def _plain_field_list(fields: list[str]) -> str:
+    """Format missing field names as a readable plain-English list."""
+    labels = [
+        REQUIRED_FIELD_LABELS[field]
+        for field in REQUIRED_FIELD_LABELS
+        if field in fields
+    ]
+    if len(labels) <= 1:
+        return labels[0] if labels else ""
+    if len(labels) == 2:
+        return f"{labels[0]} and {labels[1]}"
+    return ", ".join(labels[:-1]) + f", and {labels[-1]}"
+
+
+def _completion_reply(missing_fields: list[str]) -> str:
+    """Build the server-controlled neutral completion reply."""
+    if not missing_fields:
+        return FALLBACK_SUMMARY_REPLY
+    return INCOMPLETE_SUMMARY_REPLY_TEMPLATE.format(
+        fields=_plain_field_list(missing_fields)
+    )
+
+
+def _followup_response(reply: str) -> SymptomChatResponse:
+    """Return a neutral follow-up question with no summary."""
+    return SymptomChatResponse(
+        reply=reply,
+        needs_more_info=True,
+        symptom_summary=None,
+        emergency=False,
+        emergency_categories=[],
+    )
+
+
+def _fallback_response() -> SymptomChatResponse:
+    """Return the neutral fallback completion when the cap is hit with no summary."""
+    summary = _with_missing_fields(_empty_summary())
+    return SymptomChatResponse(
+        reply=_completion_reply(summary.missing_fields),
+        needs_more_info=False,
+        emergency=False,
+        emergency_categories=[],
+        symptom_summary=summary,
+    )
+
+
+async def _request_llm(
+    conversation: list[dict[str, str]],
+    extra_system_note: str | None = None,
+) -> SymptomChatResponse:
+    """Call the LLM, converting upstream failures into a generic 502."""
+    try:
+        return await request_symptom_intake(
+            conversation,
+            extra_system_note=extra_system_note,
+        )
+    except LLMServiceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=GENERIC_UPSTREAM_MESSAGE,
+        ) from error
 
 
 @router.post("", response_model=SymptomChatResponse)
@@ -181,35 +347,45 @@ async def chat(request: ChatRequest) -> SymptomChatResponse:
             needs_more_info=False,
             emergency=True,
             emergency_categories=matched_categories,
-            symptom_summary=SymptomSummary(
-                primary_symptoms=[],
-                body_location=None,
-                duration=None,
-                onset=None,
-                severity=None,
-                recent_change=None,
-                bleeding_or_ulceration=None,
-                itching_or_pain=None,
-                red_flags=matched_categories,
-                concerns=[],
+            symptom_summary=_with_missing_fields(
+                SymptomSummary(
+                    primary_symptoms=[],
+                    body_location=None,
+                    duration=None,
+                    onset=None,
+                    severity=None,
+                    recent_change=None,
+                    bleeding_or_ulceration=None,
+                    itching_or_pain=None,
+                    red_flags=matched_categories,
+                    concerns=[],
+                )
             ),
         )
 
-    assistant_turns = sum(1 for message in request.messages if message.role == "assistant")
-    limit_reached = assistant_turns >= get_settings().max_followup_questions
-    extra_system_note = FOLLOWUP_LIMIT_NOTE if limit_reached else None
+    settings = get_settings()
+    user_message_count = sum(1 for message in request.messages if message.role == "user")
+    if user_message_count > settings.max_user_messages:
+        return SymptomChatResponse(
+            reply=MAX_USER_MESSAGES_REPLY,
+            needs_more_info=False,
+            emergency=False,
+            emergency_categories=[],
+            symptom_summary=None,
+        )
+
+    has_symptom_message = any(
+        message.role == "user" and not _is_trivial_user_message(message.content)
+        for message in request.messages
+    )
+    followups_asked = _count_followups_asked(request.messages)
+    limit_reached = followups_asked >= settings.max_followup_questions
     conversation = [message.model_dump() for message in request.messages]
 
-    try:
-        response = await request_symptom_intake(
-            conversation,
-            extra_system_note=extra_system_note,
-        )
-    except LLMServiceError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=GENERIC_UPSTREAM_MESSAGE,
-        ) from error
+    response = await _request_llm(
+        conversation,
+        extra_system_note=FOLLOWUP_LIMIT_NOTE if limit_reached else None,
+    )
 
     if limit_reached and (response.needs_more_info or response.symptom_summary is None):
         try:
@@ -218,39 +394,58 @@ async def chat(request: ChatRequest) -> SymptomChatResponse:
                 extra_system_note=FOLLOWUP_LIMIT_NOTE,
             )
         except LLMServiceError:
-            return SymptomChatResponse(
-                reply=FALLBACK_SUMMARY_REPLY,
-                needs_more_info=False,
-                emergency=False,
-                emergency_categories=[],
-                symptom_summary=_empty_summary(),
-            )
+            return _fallback_response()
         if response.needs_more_info or response.symptom_summary is None:
-            return SymptomChatResponse(
-                reply=FALLBACK_SUMMARY_REPLY,
-                needs_more_info=False,
-                emergency=False,
-                emergency_categories=[],
-                symptom_summary=_empty_summary(),
+            return _fallback_response()
+    elif not limit_reached:
+        if (
+            not has_symptom_message
+            or response.needs_more_info
+            or response.symptom_summary is None
+        ):
+            return _followup_response(response.reply)
+
+        missing_fields = _missing_required_fields(response.symptom_summary)
+        if missing_fields:
+            second_response = await _request_llm(
+                conversation,
+                extra_system_note=MISSING_FIELDS_NOTE_TEMPLATE.format(
+                    fields=_plain_field_list(missing_fields)
+                ),
             )
+            if (
+                second_response.needs_more_info
+                or second_response.symptom_summary is None
+            ):
+                return _followup_response(second_response.reply)
+            still_missing = _missing_required_fields(second_response.symptom_summary)
+            if still_missing:
+                return _followup_response(
+                    MISSING_FIELDS_FOLLOWUP_TEMPLATE.format(
+                        fields=_plain_field_list(still_missing)
+                    )
+                )
+            response = second_response
 
     sanitized_summary, llm_emergency_categories = _sanitize_red_flags(
         response.symptom_summary
     )
+    summary_with_missing = _with_missing_fields(sanitized_summary)
     if llm_emergency_categories:
         return response.model_copy(
             update={
                 "reply": _emergency_reply(),
                 "emergency": True,
                 "emergency_categories": llm_emergency_categories,
-                "symptom_summary": sanitized_summary,
+                "symptom_summary": summary_with_missing,
             }
         )
 
     return response.model_copy(
         update={
+            "reply": _completion_reply(summary_with_missing.missing_fields),
             "emergency": False,
             "emergency_categories": [],
-            "symptom_summary": sanitized_summary,
+            "symptom_summary": summary_with_missing,
         }
     )

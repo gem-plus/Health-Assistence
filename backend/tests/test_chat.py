@@ -23,7 +23,7 @@ FOLLOW_UP = {
     "symptom_summary": None,
 }
 SUMMARY = {
-    "reply": "Thank you. Your symptom information has been summarized.",
+    "reply": chat_route.FALLBACK_SUMMARY_REPLY,
     "needs_more_info": False,
     "symptom_summary": {
         "primary_symptoms": ["changing spot"],
@@ -36,6 +36,7 @@ SUMMARY = {
         "itching_or_pain": False,
         "red_flags": [],
         "concerns": [],
+        "missing_fields": [],
     },
 }
 FOLLOW_UP_RESPONSE = {**FOLLOW_UP, "emergency": False, "emergency_categories": []}
@@ -467,9 +468,11 @@ def test_non_emergency_concerns_do_not_set_emergency(monkeypatch) -> None:
     assert body["needs_more_info"] is False
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == llm_payload["reply"]
+    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert "enough" not in body["reply"].casefold()
     assert body["symptom_summary"]["red_flags"] == []
     assert body["symptom_summary"]["concerns"] == concerns
+    assert body["symptom_summary"]["missing_fields"] == []
 
 
 def test_llm_non_emergency_red_flags_are_sanitized(monkeypatch) -> None:
@@ -496,7 +499,8 @@ def test_llm_non_emergency_red_flags_are_sanitized(monkeypatch) -> None:
     assert body["emergency_categories"] == []
     assert body["symptom_summary"]["red_flags"] == []
     assert body["symptom_summary"]["concerns"] == concerns
-    assert body["reply"] == llm_payload["reply"]
+    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert "enough" not in body["reply"].casefold()
 
 
 def test_llm_reply_wording_alone_cannot_set_emergency(monkeypatch) -> None:
@@ -520,7 +524,8 @@ def test_llm_reply_wording_alone_cannot_set_emergency(monkeypatch) -> None:
     body = response.json()
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == llm_payload["reply"]
+    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert "enough" not in body["reply"].casefold()
 
 
 def test_llm_emergency_category_sanitizes_mixed_flags_and_sets_emergency(monkeypatch) -> None:
@@ -667,8 +672,9 @@ def test_followup_cap_stubborn_llm_falls_back_to_neutral_empty_summary(monkeypat
     assert body["needs_more_info"] is False
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"].startswith("Thanks. I could not collect everything (")
     assert "urgent" not in body["reply"].casefold()
+    assert "enough" not in body["reply"].casefold()
     assert body["symptom_summary"] == {
         "primary_symptoms": [],
         "body_location": None,
@@ -680,6 +686,12 @@ def test_followup_cap_stubborn_llm_falls_back_to_neutral_empty_summary(monkeypat
         "itching_or_pain": None,
         "red_flags": [],
         "concerns": [],
+        "missing_fields": [
+            "body_location",
+            "duration",
+            "recent_change",
+            "bleeding_or_ulceration / itching_or_pain",
+        ],
     }
 
 
@@ -707,6 +719,296 @@ def test_followup_cap_upstream_error_on_retry_falls_back(monkeypatch) -> None:
     assert body["needs_more_info"] is False
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"].startswith("Thanks. I could not collect everything (")
+    assert "enough" not in body["reply"].casefold()
     assert body["symptom_summary"]["concerns"] == []
     assert body["symptom_summary"]["red_flags"] == []
+    assert len(body["symptom_summary"]["missing_fields"]) == 4
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_trivial"),
+    [
+        ("Hello!!", True),
+        (" HI ", True),
+        ("ok.", True),
+        ("12345!!!", True),
+        ("thank you", True),
+        ("hi doctor my arm hurts", False),
+    ],
+)
+def test_trivial_user_message_detection(text: str, expected_trivial: bool) -> None:
+    assert chat_route._is_trivial_user_message(text) is expected_trivial
+
+
+def test_trivial_greeting_history_does_not_use_followup_cap(monkeypatch) -> None:
+    seen_notes: list[str] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        messages = json.loads(request.content)["messages"]
+        seen_notes.extend(
+            message["content"] for message in messages if message["role"] == "system"
+        )
+        return _completion(json.dumps(FOLLOW_UP))
+
+    _configure_llm(monkeypatch, handler)
+    response = client.post(
+        "/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "user", "content": "hello"},
+                {"role": "user", "content": "sup"},
+                {"role": "user", "content": "hey"},
+                {"role": "user", "content": "black patch in chest"},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls == 1
+    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+    assert response.json() == FOLLOW_UP_RESPONSE
+
+
+def test_assistant_greetings_do_not_use_followup_cap(monkeypatch) -> None:
+    seen_notes: list[str] = []
+    cap = Settings(_env_file=None).max_followup_questions
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        seen_notes.extend(
+            message["content"] for message in messages if message["role"] == "system"
+        )
+        return _completion(json.dumps(FOLLOW_UP))
+
+    _configure_llm(monkeypatch, handler)
+    history: list[dict[str, str]] = []
+    for greeting in ("hi", "hello", "hey"):
+        history.append({"role": "user", "content": greeting})
+        history.append({"role": "assistant", "content": "Hello, what symptom brings you here?"})
+    history.append({"role": "user", "content": "black patch in chest"})
+
+    response = client.post("/chat", json={"messages": history})
+
+    assert response.status_code == 200
+    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+    assert cap == 4
+    assert response.json() == FOLLOW_UP_RESPONSE
+
+
+def test_greeting_only_conversation_never_triggers_a_summary(monkeypatch) -> None:
+    seen_notes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        seen_notes.extend(
+            message["content"] for message in messages if message["role"] == "system"
+        )
+        return _completion(json.dumps(SUMMARY))
+
+    _configure_llm(monkeypatch, handler)
+    response = client.post(
+        "/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "Hello, what would you like to describe?"},
+                {"role": "user", "content": "thanks"},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["needs_more_info"] is True
+    assert body["symptom_summary"] is None
+    assert body["emergency"] is False
+    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+
+
+def test_user_message_safety_cap_returns_fixed_reply_without_calling_llm(monkeypatch) -> None:
+    def unexpected_call(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("The LLM must not be called past MAX_USER_MESSAGES")
+
+    _configure_llm(monkeypatch, unexpected_call)
+    cap = Settings(_env_file=None).max_user_messages
+    assert cap == 12
+    messages: list[dict[str, str]] = []
+    for index in range(cap + 1):
+        messages.append({"role": "user", "content": f"Still no symptom described {index}."})
+        if index < 7:
+            messages.append({"role": "assistant", "content": "Can you describe a symptom?"})
+
+    response = client.post("/chat", json={"messages": messages})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "reply": chat_route.MAX_USER_MESSAGES_REPLY,
+        "needs_more_info": False,
+        "symptom_summary": None,
+        "emergency": False,
+        "emergency_categories": [],
+    }
+
+
+def test_incomplete_summary_before_cap_reprompts_for_one_combined_question(monkeypatch) -> None:
+    incomplete_summary = {
+        **SUMMARY["symptom_summary"],
+        "body_location": None,
+        "duration": None,
+        "recent_change": None,
+        "bleeding_or_ulceration": None,
+        "itching_or_pain": None,
+        "missing_fields": [],  # False model claim must be ignored.
+    }
+    incomplete_payload = {
+        "reply": "Thanks, that is enough for me to summarize.",
+        "needs_more_info": False,
+        "symptom_summary": incomplete_summary,
+    }
+    seen_notes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        notes = [
+            message["content"] for message in messages if message["role"] == "system"
+        ]
+        seen_notes.append(notes[-1])
+        if len(seen_notes) == 1:
+            return _completion(json.dumps(incomplete_payload))
+        return _completion(json.dumps(FOLLOW_UP))
+
+    _configure_llm(monkeypatch, handler)
+    response = client.post(
+        "/chat",
+        json={"messages": [{"role": "user", "content": "There is a spot on my arm."}]},
+    )
+
+    assert response.status_code == 200
+    assert len(seen_notes) == 2
+    assert "body location" in seen_notes[1]
+    assert "duration" in seen_notes[1]
+    assert "recent change" in seen_notes[1]
+    assert "bleeding or itching" in seen_notes[1]
+    assert "ONE combined question" in seen_notes[1]
+    assert response.json() == FOLLOW_UP_RESPONSE
+
+
+def test_at_cap_with_missing_fields_uses_server_reply_template(monkeypatch) -> None:
+    cap = Settings(_env_file=None).max_followup_questions
+    incomplete_summary = {
+        **SUMMARY["symptom_summary"],
+        "duration": None,
+        "bleeding_or_ulceration": None,
+        "itching_or_pain": None,
+        "missing_fields": [],
+    }
+    incomplete_payload = {
+        "reply": "That is enough for me to summarize.",
+        "needs_more_info": False,
+        "symptom_summary": incomplete_summary,
+    }
+    _configure_llm(monkeypatch, lambda request: _completion(json.dumps(incomplete_payload)))
+
+    response = client.post(
+        "/chat", json={"messages": _history_with_assistant_turns(cap)}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["needs_more_info"] is False
+    assert body["emergency"] is False
+    assert body["emergency_categories"] == []
+    assert body["reply"] == (
+        "Thanks. I could not collect everything (duration and bleeding or itching), "
+        "so the result may be less reliable. Next you can add a photo of the spot, "
+        "or skip this step."
+    )
+    assert "enough" not in body["reply"].casefold()
+    assert body["symptom_summary"]["missing_fields"] == [
+        "duration",
+        "bleeding_or_ulceration / itching_or_pain",
+    ]
+
+
+def test_complete_summary_has_no_missing_fields_and_neutral_reply(monkeypatch) -> None:
+    llm_payload = {
+        "reply": "Thanks, that is enough for me to summarize.",
+        "needs_more_info": False,
+        "symptom_summary": {**SUMMARY["symptom_summary"], "missing_fields": []},
+    }
+    _configure_llm(monkeypatch, lambda request: _completion(json.dumps(llm_payload)))
+
+    response = client.post(
+        "/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "A changing spot on my forearm for two weeks."}
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["symptom_summary"]["missing_fields"] == []
+    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert "enough" not in body["reply"].casefold()
+
+
+def test_chestpain_inside_greeting_sequence_still_triggers_guard(monkeypatch) -> None:
+    def unexpected_call(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("The LLM must not be called for an emergency guard phrase")
+
+    _configure_llm(monkeypatch, unexpected_call)
+    response = client.post(
+        "/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "Hello, what symptom are you noticing?"},
+                {"role": "user", "content": "hello"},
+                {"role": "user", "content": "chestpain"},
+                {"role": "user", "content": "hey"},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["emergency"] is True
+    assert body["emergency_categories"] == ["chest pain"]
+    assert body["symptom_summary"]["red_flags"] == ["chest pain"]
+    assert body["needs_more_info"] is False
+    assert "emergency services" in body["reply"]
+
+
+def test_followups_counted_only_after_first_nontrivial_user_message(monkeypatch) -> None:
+    cap = Settings(_env_file=None).max_followup_questions
+    seen_notes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        seen_notes.extend(
+            message["content"] for message in messages if message["role"] == "system"
+        )
+        return _completion(json.dumps(SUMMARY))
+
+    _configure_llm(monkeypatch, handler)
+    history = [{"role": "user", "content": "hi"}]
+    for index in range(cap):
+        history.append({"role": "assistant", "content": f"Greeting question {index}?"})
+        history.append({"role": "user", "content": "hello"})
+    history.append({"role": "user", "content": "I have a spot on my arm."})
+    history.extend(_history_with_assistant_turns(cap)[1:])
+
+    response = client.post("/chat", json={"messages": history})
+
+    assert response.status_code == 200
+    assert chat_route._count_followups_asked(
+        [chat_route.ChatMessage(**message) for message in history]
+    ) == cap
+    assert chat_route.FOLLOWUP_LIMIT_NOTE in seen_notes

@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     emergency_number_text: str = "your local emergency number"
     max_followup_questions: int = 4
+    max_user_messages: int = 12
 
     @property
     def cors_origins(self) -> list[str]:

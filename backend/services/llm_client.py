@@ -33,6 +33,7 @@ class SymptomSummary(BaseModel):
     itching_or_pain: bool | None
     red_flags: list[str]
     concerns: list[str] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)
 
 
 class SymptomChatResponse(BaseModel):
@@ -46,11 +47,14 @@ class SymptomChatResponse(BaseModel):
 
     @model_validator(mode="after")
     def validate_summary_state(self) -> "SymptomChatResponse":
-        """Keep the summary absent during follow-up questions and present at completion."""
+        """Keep the summary absent during follow-up questions.
+
+        A null summary with needs_more_info=false is allowed only for the
+        server-generated user-message safety fallback; the /chat route never
+        accepts a completed summary from the LLM without a summary object.
+        """
         if self.needs_more_info and self.symptom_summary is not None:
             raise ValueError("symptom_summary must be null while more information is needed")
-        if not self.needs_more_info and self.symptom_summary is None:
-            raise ValueError("symptom_summary is required when intake is complete")
         return self
 
 

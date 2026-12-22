@@ -5,6 +5,17 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-23 (prompt v3, follow-up cap and summary completeness)
+
+- **Risk-communication change (explicit callout per `AGENTS.md`):** bumped `prompts/symptom_parser.md` to `v3` and replaced completion wording so `/chat` never claims "enough" when required information is missing. The "screening aid only, not a medical diagnosis" disclaimer and fixed emergency reply are unchanged.
+  - Added `missing_fields: [str]` to `SymptomSummary`, computed server-side from the final summary (`body_location`, `duration`, `recent_change`, and `bleeding_or_ulceration / itching_or_pain` when neither is answered). The model's own `missing_fields` value is ignored.
+  - Before the follow-up cap, a finished summary with `missing_fields` is not accepted; the server calls the LLM again with a system note listing the missing fields and requesting ONE combined question. A summary with missing fields is accepted only at the follow-up cap.
+  - When finishing with missing fields, the reply uses the server template `"Thanks. I could not collect everything ({fields}), so the result may be less reliable. Next you can add a photo of the spot, or skip this step."` With all required fields present, the neutral completion reply is `"Thanks, I have recorded your symptom details. Next you can add a photo of the spot, or skip this step."` Neither contains "enough".
+  - Prompt v3 requires a different short invitation each time for non-symptom messages (with 2-3 concrete examples, never repeating a prior sentence), asks ONE combined question to disambiguate a vague location such as "chest", and forbids finishing while required fields are missing unless the follow-up limit note is present.
+- Fixed follow-up counting: greetings, acknowledgements, test messages, and non-letter/short messages in `TRIVIAL_MESSAGES` do not consume `MAX_FOLLOWUP_QUESTIONS`. `followups_asked` counts only assistant messages after the first non-trivial user message; greeting-only conversations never trigger a summary.
+- Added `MAX_USER_MESSAGES` (default `12`, documented in `backend/.env.example`): exceeding it stops LLM calls and returns the fixed reply `"I still need a description of a symptom. Please start over and describe what you are noticing, for example a skin spot, a rash, or pain."` with `needs_more_info=false`, `symptom_summary=null`, and `emergency=false`. The deterministic emergency guard still runs first on every message, including trivial ones.
+- Reason: stop greetings from burning the follow-up budget, avoid premature "enough" claims that hide incomplete intake, and bound total user turns on free-tier hosting.
+
 ### 2026-12-23
 
 - **Risk-communication change (explicit callout per `AGENTS.md`):** separated emergency red flags from neutral concerns in `POST /chat` and bumped `prompts/symptom_parser.md` to `v2`. The "screening aid only, not a medical diagnosis" disclaimer and fixed emergency reply are unchanged.
