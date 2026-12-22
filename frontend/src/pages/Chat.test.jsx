@@ -33,6 +33,7 @@ describe("Chat screen", () => {
         mockJsonResponse({
           reply: "How long have you noticed this spot?",
           needs_more_info: true,
+          emergency: false,
           symptom_summary: null,
         }),
       )
@@ -40,6 +41,7 @@ describe("Chat screen", () => {
         mockJsonResponse({
           reply: "Thank you for sharing those details.",
           needs_more_info: false,
+          emergency: false,
           symptom_summary: {
             primary_symptoms: ["dark spot"],
             body_location: "arm",
@@ -50,6 +52,7 @@ describe("Chat screen", () => {
             bleeding_or_ulceration: false,
             itching_or_pain: false,
             red_flags: [],
+            concerns: [],
           },
         }),
       );
@@ -117,6 +120,7 @@ describe("Chat screen", () => {
           Promise.resolve({
             reply: "Has the mole changed in size or color?",
             needs_more_info: true,
+            emergency: false,
             symptom_summary: null,
           }),
       });
@@ -166,6 +170,7 @@ describe("Chat screen", () => {
           Promise.resolve({
             reply: "When did the rash first appear?",
             needs_more_info: true,
+            emergency: false,
             symptom_summary: null,
           }),
       });
@@ -179,6 +184,7 @@ describe("Chat screen", () => {
         mockJsonResponse({
           reply: "Thanks, could you share how long it has been there?",
           needs_more_info: true,
+          emergency: false,
           symptom_summary: null,
         }),
       );
@@ -214,12 +220,17 @@ describe("Chat screen", () => {
     ]);
   });
 
-  it("renders an emergency reply with non-empty red_flags as an alert box", async () => {
+  it("renders the prominent alert box only when emergency is true", async () => {
+    const serverReply =
+      "Please contact emergency services or go to the nearest emergency department immediately. " +
+      "Do not wait for this tool to assess your symptoms. " +
+      "This tool is a screening aid only and is not a diagnosis or complete triage system.";
     fetch.mockReturnValueOnce(
       mockJsonResponse({
-        reply:
-          "Please contact emergency services or a doctor immediately. This basic safety check is not a complete triage system.",
+        reply: serverReply,
         needs_more_info: false,
+        emergency: true,
+        emergency_categories: ["chest pain"],
         symptom_summary: {
           primary_symptoms: [],
           body_location: null,
@@ -230,6 +241,7 @@ describe("Chat screen", () => {
           bleeding_or_ulceration: null,
           itching_or_pain: null,
           red_flags: ["chest pain"],
+          concerns: [],
         },
       }),
     );
@@ -241,12 +253,188 @@ describe("Chat screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Urgent Safety Alert")).toBeInTheDocument();
+      expect(screen.getByText("Please get medical help now")).toBeInTheDocument();
     });
 
     const alertBox = screen.getByRole("alert");
-    expect(alertBox).toHaveTextContent("Urgent Safety Alert");
-    expect(alertBox).toHaveTextContent("chest pain");
+    expect(alertBox).toHaveTextContent("Please get medical help now");
+    expect(alertBox).toHaveTextContent(serverReply);
+    expect(alertBox.querySelector("svg")).toBeInTheDocument();
+    expect(alertBox).toHaveClass("bg-surface-tile-1", "border-primary-on-dark");
+    expect(alertBox).not.toHaveTextContent("Flagged concern");
+    expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toHaveFocus();
+  });
+
+  it("renders no alert when concerns or red_flags are present but emergency is false", async () => {
+    const serverReply = "Thanks, that is enough for me to summarize.";
+    fetch.mockReturnValueOnce(
+      mockJsonResponse({
+        reply: serverReply,
+        needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
+        symptom_summary: {
+          primary_symptoms: ["changing spot"],
+          body_location: "left forearm",
+          duration: "two weeks",
+          onset: "gradual",
+          severity: "mild",
+          recent_change: true,
+          bleeding_or_ulceration: true,
+          itching_or_pain: false,
+          red_flags: ["chest pain"],
+          concerns: ["recent darkening", "bleeding"],
+        },
+      }),
+    );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, {
+      target: { value: "A spot on my forearm darkened recently and bled." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("Please get medical help now")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Flagged concern/)).not.toBeInTheDocument();
+    expect(screen.getByText(serverReply)).toBeInTheDocument();
+    expect(screen.getByText(serverReply).closest("div")).toHaveClass(
+      "bg-canvas-parchment",
+      "border-hairline",
+    );
+    expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+  });
+
+  it("lists concerns neutrally in the What I noted card", async () => {
+    fetch.mockReturnValueOnce(
+      mockJsonResponse({
+        reply: "Thanks, that is enough for me to summarize.",
+        needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
+        symptom_summary: {
+          primary_symptoms: ["changing spot"],
+          body_location: "left forearm",
+          duration: "two weeks",
+          onset: "gradual",
+          severity: "mild",
+          recent_change: true,
+          bleeding_or_ulceration: true,
+          itching_or_pain: false,
+          red_flags: [],
+          concerns: ["recent darkening", "bleeding", "bruise pain"],
+        },
+      }),
+    );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, {
+      target: { value: "A spot on my forearm darkened recently and bled." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "What I noted" })).toBeInTheDocument();
+    });
+
+    const card = screen.getByRole("region", { name: "What I noted" });
+    const bullets = Array.from(card.querySelectorAll("li")).map((li) => li.textContent);
+    expect(bullets).toEqual([
+      "changing spot",
+      "left forearm",
+      "two weeks",
+      "recent darkening",
+      "bleeding",
+      "bruise pain",
+    ]);
+    expect(card).not.toHaveAttribute("role", "alert");
+    expect(card).not.toHaveClass(
+      "bg-surface-tile-1",
+      "border-primary-on-dark",
+      "text-primary-on-dark",
+    );
+    expect(card).toHaveClass("bg-canvas-parchment", "border-hairline", "text-ink");
+    expect(card).not.toHaveTextContent("Flagged concern");
+    expect(card).not.toHaveTextContent("Urgent");
+  });
+
+  it("Start over clears all state and restores the greeting and composer", async () => {
+    fetch
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          reply: "Please contact emergency services immediately.",
+          needs_more_info: false,
+          emergency: true,
+          emergency_categories: ["chest pain"],
+          symptom_summary: {
+            primary_symptoms: [],
+            body_location: null,
+            duration: null,
+            onset: null,
+            severity: null,
+            recent_change: null,
+            bleeding_or_ulceration: null,
+            itching_or_pain: null,
+            red_flags: ["chest pain"],
+            concerns: [],
+          },
+        }),
+      )
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          reply: "Where is the spot located?",
+          needs_more_info: true,
+          emergency: false,
+          emergency_categories: [],
+          symptom_summary: null,
+        }),
+      );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, { target: { value: "I have chest pain" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Please get medical help now")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+
+    expect(
+      screen.getByText(
+        "Hello. Please describe your symptom — including where it is, how long it has been present, and whether it has changed recently.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Please get medical help now")).not.toBeInTheDocument();
+    expect(screen.queryByText("I have chest pain")).not.toBeInTheDocument();
+    expect(screen.queryByText("What I noted")).not.toBeInTheDocument();
+    expect(screen.getByText("0 / 2000")).toBeInTheDocument();
+
+    const freshInput = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(freshInput, { target: { value: "A spot on my arm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Where is the spot located?")).toBeInTheDocument();
+    });
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+      messages: [{ role: "user", content: "A spot on my arm" }],
+    });
   });
 
   it("disables input while waiting and enforces the 2000-character limit", () => {
@@ -267,6 +455,8 @@ describe("Chat screen", () => {
       mockJsonResponse({
         reply: "I have recorded your symptom details.",
         needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
         symptom_summary: {
           primary_symptoms: ["itchy spot"],
           body_location: "back",
@@ -277,6 +467,7 @@ describe("Chat screen", () => {
           bleeding_or_ulceration: false,
           itching_or_pain: true,
           red_flags: [],
+          concerns: ["itching"],
         },
       }),
     );
@@ -288,8 +479,13 @@ describe("Chat screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Thanks, I have what I need")).toBeInTheDocument();
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
     });
+
+    expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveFocus();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
@@ -306,11 +502,13 @@ describe("Chat screen", () => {
     expect(log).toHaveAttribute("tabindex", "0");
   });
 
-  it("places the completion summary inside the message log", async () => {
+  it("places the What I noted card inside the message log and actions below", async () => {
     fetch.mockReturnValueOnce(
       mockJsonResponse({
         reply: "All set.",
         needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
         symptom_summary: {
           primary_symptoms: ["itchy spot"],
           body_location: "back",
@@ -321,6 +519,7 @@ describe("Chat screen", () => {
           bleeding_or_ulceration: false,
           itching_or_pain: true,
           red_flags: [],
+          concerns: [],
         },
       }),
     );
@@ -331,12 +530,14 @@ describe("Chat screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Thanks, I have what I need")).toBeInTheDocument();
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
     });
 
     const log = screen.getByRole("log", { name: "Conversation" });
-    expect(log).toContainElement(screen.getByText("Thanks, I have what I need"));
-    expect(log).toContainElement(screen.getByRole("button", { name: "Continue" }));
+    expect(log).toContainElement(screen.getByText("What I noted"));
+    expect(log).not.toContainElement(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
   });
 
   it("scrolls to bottom when appending a message while near the bottom", async () => {
@@ -427,6 +628,7 @@ describe("Chat screen", () => {
         mockJsonResponse({
           reply: `Assistant reply ${i} ${"detail ".repeat(15)}`,
           needs_more_info: true,
+          emergency: false,
           symptom_summary: null,
         }),
       );

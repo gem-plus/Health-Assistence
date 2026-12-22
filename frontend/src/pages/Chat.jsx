@@ -78,17 +78,32 @@ function ErrorIcon() {
   );
 }
 
-function extractRedFlags(response) {
-  if (Array.isArray(response?.red_flags) && response.red_flags.length > 0) {
-    return response.red_flags;
+function getNotedItems(summary) {
+  if (!summary) {
+    return [];
   }
-  if (
-    Array.isArray(response?.symptom_summary?.red_flags) &&
-    response.symptom_summary.red_flags.length > 0
-  ) {
-    return response.symptom_summary.red_flags;
+  const items = [];
+  if (Array.isArray(summary.primary_symptoms)) {
+    items.push(
+      ...summary.primary_symptoms.filter(
+        (item) => typeof item === "string" && item.trim().length > 0,
+      ),
+    );
   }
-  return [];
+  if (typeof summary.body_location === "string" && summary.body_location.trim()) {
+    items.push(summary.body_location.trim());
+  }
+  if (typeof summary.duration === "string" && summary.duration.trim()) {
+    items.push(summary.duration.trim());
+  }
+  if (Array.isArray(summary.concerns)) {
+    items.push(
+      ...summary.concerns.filter(
+        (item) => typeof item === "string" && item.trim().length > 0,
+      ),
+    );
+  }
+  return items;
 }
 
 function Chat() {
@@ -108,6 +123,13 @@ function Chat() {
   const isNearBottomRef = useRef(true);
   const hasMountedRef = useRef(false);
   const wasLoadingRef = useRef(false);
+  const wasIntakeEndedRef = useRef(false);
+  const firstActionRef = useRef(null);
+
+  const hasEmergency = turns.some((turn) => turn.emergency === true);
+  const isComplete = symptomSummary !== null;
+  const isIntakeEnded = hasEmergency || isComplete;
+  const notedItems = getNotedItems(symptomSummary);
 
   useEffect(() => {
     return () => {
@@ -143,7 +165,7 @@ function Chat() {
     } else {
       setShowJumpToLatest(true);
     }
-  }, [turns.length, isLoading, errorMessage, symptomSummary]);
+  }, [turns.length, isLoading, errorMessage, symptomSummary, showComingSoon]);
 
   useEffect(() => {
     if (wasLoadingRef.current && !isLoading) {
@@ -151,6 +173,13 @@ function Chat() {
     }
     wasLoadingRef.current = isLoading;
   }, [isLoading]);
+
+  useEffect(() => {
+    if (isIntakeEnded && !wasIntakeEndedRef.current) {
+      firstActionRef.current?.focus();
+    }
+    wasIntakeEndedRef.current = isIntakeEnded;
+  }, [isIntakeEnded]);
 
   function scrollToBottom(behavior = getScrollBehavior()) {
     const container = scrollContainerRef.current;
@@ -205,7 +234,7 @@ function Chat() {
         content,
       }));
       const data = await sendChat(payload);
-      const redFlags = extractRedFlags(data);
+      const isEmergency = data.emergency === true;
       const replyId = `turn-${nextIdRef.current++}`;
 
       setTurns((prev) => [
@@ -214,11 +243,15 @@ function Chat() {
           id: replyId,
           role: "assistant",
           content: data.reply,
-          redFlags,
+          emergency: isEmergency,
         },
       ]);
 
-      if (data.needs_more_info === false && data.symptom_summary) {
+      if (
+        data.needs_more_info === false &&
+        !isEmergency &&
+        data.symptom_summary
+      ) {
         setSymptomSummary(data.symptom_summary);
       }
     } catch (error) {
@@ -234,7 +267,12 @@ function Chat() {
 
   function handleSend() {
     const trimmed = input.trim();
-    if (!trimmed || trimmed.length > MAX_MESSAGE_CHARS || isLoading) {
+    if (
+      isIntakeEnded ||
+      !trimmed ||
+      trimmed.length > MAX_MESSAGE_CHARS ||
+      isLoading
+    ) {
       return;
     }
 
@@ -269,10 +307,25 @@ function Chat() {
   }
 
   function handleRetry() {
-    if (isLoading || turns.length === 0) {
+    if (isLoading || isIntakeEnded || turns.length === 0) {
       return;
     }
     void submitTurns(turns);
+  }
+
+  function handleStartOver() {
+    clearSlowTimer();
+    setIsLoading(false);
+    setTurns([]);
+    setInput("");
+    setErrorMessage("");
+    setSymptomSummary(null);
+    setShowComingSoon(false);
+    setShowJumpToLatest(false);
+    isNearBottomRef.current = true;
+    wasLoadingRef.current = false;
+    wasIntakeEndedRef.current = false;
+    nextIdRef.current = 1;
   }
 
   const isSendDisabled =
@@ -347,7 +400,7 @@ function Chat() {
                 );
               }
 
-              if (turn.redFlags && turn.redFlags.length > 0) {
+              if (turn.emergency) {
                 return (
                   <div key={turn.id} className="flex justify-start">
                     <div
@@ -357,14 +410,11 @@ function Chat() {
                       <div className="flex items-center gap-xs">
                         <EmergencyIcon />
                         <span className="text-caption-strong text-primary-on-dark">
-                          Urgent Safety Alert
+                          Please get medical help now
                         </span>
                       </div>
                       <p className="mt-xs whitespace-pre-wrap text-body text-on-dark">
                         {turn.content}
-                      </p>
-                      <p className="mt-xs text-caption text-body-muted">
-                        Flagged concern: {turn.redFlags.join(", ")}
                       </p>
                     </div>
                   </div>
@@ -419,28 +469,21 @@ function Chat() {
               </div>
             )}
 
-            {symptomSummary && (
+            {isComplete && (
               <section
-                aria-label="Symptom intake complete"
-                className="rounded-lg border border-hairline bg-canvas-parchment p-md"
+                aria-label="What I noted"
+                className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
               >
-                <p className="text-body-strong text-ink">
-                  Thanks, I have what I need
-                </p>
-                <div className="mt-sm flex flex-wrap items-center gap-sm">
-                  <button
-                    type="button"
-                    onClick={() => setShowComingSoon(true)}
-                    className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
-                  >
-                    Continue
-                  </button>
-                  {showComingSoon && (
-                    <p role="status" className="text-caption text-ink-muted-80">
-                      Next step coming soon
-                    </p>
-                  )}
-                </div>
+                <h2 className="text-body-strong text-ink">What I noted</h2>
+                {notedItems.length > 0 && (
+                  <ul className="mt-xs list-disc space-y-xxs pl-lg text-body text-ink">
+                    {notedItems.map((item, index) => (
+                      <li key={`${index}-${item}`} className="break-words">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </section>
             )}
           </div>
@@ -459,43 +502,75 @@ function Chat() {
         )}
       </main>
 
-      <form
-        onSubmit={handleFormSubmit}
-        className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg"
-      >
-        <div className="mx-auto w-full max-w-3xl">
-          <label
-            htmlFor="symptom-chat-input"
-            className="block text-caption-strong text-ink"
-          >
-            Describe your symptom
-          </label>
-          <textarea
-            ref={textareaRef}
-            id="symptom-chat-input"
-            rows={1}
-            maxLength={MAX_MESSAGE_CHARS}
-            value={input}
-            onChange={handleInputChange}
-            onKeyDown={handleKeyDown}
-            disabled={isLoading}
-            placeholder="Type your symptom details here..."
-            className="mt-xs max-h-[150px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
-          />
-          <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
-            <span className="text-caption text-ink-muted-80">
-              {input.length} / {MAX_MESSAGE_CHARS}
-            </span>
+      {isIntakeEnded ? (
+        <div className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg">
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-sm">
+            {isComplete && (
+              <>
+                <button
+                  ref={firstActionRef}
+                  type="button"
+                  onClick={() => setShowComingSoon(true)}
+                  className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
+                >
+                  Continue
+                </button>
+                {showComingSoon && (
+                  <p role="status" className="text-caption text-ink-muted-80">
+                    Next step coming soon
+                  </p>
+                )}
+              </>
+            )}
             <button
-              type="submit"
-              disabled={isSendDisabled}
-              className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:bg-surface-chip-translucent disabled:text-ink-muted-80"
+              ref={isComplete ? undefined : firstActionRef}
+              type="button"
+              onClick={handleStartOver}
+              className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
             >
-              Send
+              Start over
             </button>
           </div>
         </div>
-      </form>
+      ) : (
+        <form
+          onSubmit={handleFormSubmit}
+          className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg"
+        >
+          <div className="mx-auto w-full max-w-3xl">
+            <label
+              htmlFor="symptom-chat-input"
+              className="block text-caption-strong text-ink"
+            >
+              Describe your symptom
+            </label>
+            <textarea
+              ref={textareaRef}
+              id="symptom-chat-input"
+              rows={1}
+              maxLength={MAX_MESSAGE_CHARS}
+              value={input}
+              onChange={handleInputChange}
+              onKeyDown={handleKeyDown}
+              disabled={isLoading}
+              placeholder="Type your symptom details here..."
+              className="mt-xs max-h-[150px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
+            />
+            <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
+              <span className="text-caption text-ink-muted-80">
+                {input.length} / {MAX_MESSAGE_CHARS}
+              </span>
+              <button
+                type="submit"
+                disabled={isSendDisabled}
+                className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:bg-surface-chip-translucent disabled:text-ink-muted-80"
+              >
+                Send
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
