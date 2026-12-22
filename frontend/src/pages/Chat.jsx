@@ -78,32 +78,103 @@ function ErrorIcon() {
   );
 }
 
-function getNotedItems(summary) {
-  if (!summary) {
+const NOT_PROVIDED = "Not provided";
+const UNKNOWN_VALUES = new Set(["", "unknown", "not sure", "unsure", "n/a", "na"]);
+
+function isKnownValue(value) {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value === "string") {
+    return !UNKNOWN_VALUES.has(value.trim().toLowerCase());
+  }
+  return true;
+}
+
+function formatYesNo(value) {
+  if (value === true) {
+    return "Yes";
+  }
+  if (value === false) {
+    return "No";
+  }
+  return NOT_PROVIDED;
+}
+
+function getNotedFields(summary) {
+  const missing = new Set(
+    Array.isArray(summary?.missing_fields) ? summary.missing_fields : [],
+  );
+
+  const symptoms = Array.isArray(summary?.primary_symptoms)
+    ? summary.primary_symptoms
+        .filter((item) => typeof item === "string" && isKnownValue(item))
+        .map((item) => item.trim())
+    : [];
+  const location =
+    typeof summary?.body_location === "string" && isKnownValue(summary.body_location)
+      ? summary.body_location.trim()
+      : null;
+  const duration =
+    typeof summary?.duration === "string" && isKnownValue(summary.duration)
+      ? summary.duration.trim()
+      : null;
+  const recentChange = isKnownValue(summary?.recent_change)
+    ? formatYesNo(summary.recent_change)
+    : null;
+
+  const bleedingItchingParts = [];
+  if (isKnownValue(summary?.bleeding_or_ulceration)) {
+    bleedingItchingParts.push(
+      `Bleeding/ulceration: ${formatYesNo(summary.bleeding_or_ulceration)}`,
+    );
+  }
+  if (isKnownValue(summary?.itching_or_pain)) {
+    bleedingItchingParts.push(
+      `Itching/pain: ${formatYesNo(summary.itching_or_pain)}`,
+    );
+  }
+  const bleedingItching =
+    bleedingItchingParts.length > 0 ? bleedingItchingParts.join("; ") : null;
+
+  return [
+    {
+      label: "Symptoms",
+      value:
+        !missing.has("primary_symptoms") && symptoms.length > 0
+          ? symptoms.join(", ")
+          : NOT_PROVIDED,
+    },
+    {
+      label: "Location",
+      value: !missing.has("body_location") && location ? location : NOT_PROVIDED,
+    },
+    {
+      label: "Duration",
+      value: !missing.has("duration") && duration ? duration : NOT_PROVIDED,
+    },
+    {
+      label: "Recent change",
+      value:
+        !missing.has("recent_change") && recentChange ? recentChange : NOT_PROVIDED,
+    },
+    {
+      label: "Bleeding / itching / pain",
+      value:
+        !missing.has("bleeding_or_ulceration / itching_or_pain") && bleedingItching
+          ? bleedingItching
+          : NOT_PROVIDED,
+    },
+  ];
+}
+
+function getNotedConcerns(summary) {
+  if (!Array.isArray(summary?.concerns)) {
     return [];
   }
-  const items = [];
-  if (Array.isArray(summary.primary_symptoms)) {
-    items.push(
-      ...summary.primary_symptoms.filter(
-        (item) => typeof item === "string" && item.trim().length > 0,
-      ),
-    );
-  }
-  if (typeof summary.body_location === "string" && summary.body_location.trim()) {
-    items.push(summary.body_location.trim());
-  }
-  if (typeof summary.duration === "string" && summary.duration.trim()) {
-    items.push(summary.duration.trim());
-  }
-  if (Array.isArray(summary.concerns)) {
-    items.push(
-      ...summary.concerns.filter(
-        (item) => typeof item === "string" && item.trim().length > 0,
-      ),
-    );
-  }
-  return items;
+  return summary.concerns.filter(
+    (item) => typeof item === "string" && isKnownValue(item),
+  );
 }
 
 function Chat() {
@@ -129,7 +200,11 @@ function Chat() {
   const hasEmergency = turns.some((turn) => turn.emergency === true);
   const isComplete = symptomSummary !== null;
   const isIntakeEnded = hasEmergency || isComplete;
-  const notedItems = getNotedItems(symptomSummary);
+  const notedFields = getNotedFields(symptomSummary);
+  const notedConcerns = getNotedConcerns(symptomSummary);
+  const hasMissingFields = Array.isArray(symptomSummary?.missing_fields)
+    ? symptomSummary.missing_fields.length > 0
+    : false;
 
   useEffect(() => {
     return () => {
@@ -475,14 +550,33 @@ function Chat() {
                 className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
               >
                 <h2 className="text-body-strong text-ink">What I noted</h2>
-                {notedItems.length > 0 && (
-                  <ul className="mt-xs list-disc space-y-xxs pl-lg text-body text-ink">
-                    {notedItems.map((item, index) => (
-                      <li key={`${index}-${item}`} className="break-words">
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
+                <dl className="mt-xs space-y-xxs">
+                  {notedFields.map(({ label, value }) => (
+                    <div key={label} className="flex flex-wrap items-baseline gap-xs">
+                      <dt className="text-caption-strong text-ink">{label}:</dt>
+                      <dd
+                        className={`break-words text-body ${
+                          value === NOT_PROVIDED ? "text-ink-muted-80" : "text-ink"
+                        }`}
+                      >
+                        {value}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                {notedConcerns.length > 0 && (
+                  <div className="mt-sm">
+                    <h3 className="text-caption-strong text-ink">
+                      Other details mentioned
+                    </h3>
+                    <ul className="mt-xxs list-disc space-y-xxs pl-lg text-body text-ink">
+                      {notedConcerns.map((item, index) => (
+                        <li key={`${index}-${item}`} className="break-words">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </section>
             )}
@@ -504,6 +598,14 @@ function Chat() {
 
       {isIntakeEnded ? (
         <div className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg">
+          {isComplete && hasMissingFields && (
+            <div className="mx-auto mb-xs flex w-full max-w-3xl items-center gap-xs">
+              <InfoIcon />
+              <p className="text-caption text-ink-muted-80">
+                Some details are missing, so the result may be less reliable.
+              </p>
+            </div>
+          )}
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-sm">
             {isComplete && (
               <>

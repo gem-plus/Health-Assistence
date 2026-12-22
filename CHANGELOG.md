@@ -5,6 +5,11 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-23 (chat UI, incomplete summary honesty)
+
+- **Risk-communication change (explicit callout per `AGENTS.md`):** the chat "What I noted" card now always shows symptoms, location, duration, recent change, and bleeding/itching/pain, displaying "Not provided" for any value that is null or listed in `symptom_summary.missing_fields`. When `missing_fields` is non-empty, a neutral note with an info icon reads "Some details are missing, so the result may be less reliable." above the action buttons. The "screening aid only, not a medical diagnosis" banner and emergency alert styling are unchanged.
+- Reason: avoid implying that an incomplete summary is complete, while keeping the reliability caveat neutral rather than alarmist or emergency-styled.
+
 ### 2026-12-23 (prompt v3, follow-up cap and summary completeness)
 
 - **Risk-communication change (explicit callout per `AGENTS.md`):** bumped `prompts/symptom_parser.md` to `v3` and replaced completion wording so `/chat` never claims "enough" when required information is missing. The "screening aid only, not a medical diagnosis" disclaimer and fixed emergency reply are unchanged.

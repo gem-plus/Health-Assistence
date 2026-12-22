@@ -351,15 +351,19 @@ describe("Chat screen", () => {
     });
 
     const card = screen.getByRole("region", { name: "What I noted" });
-    const bullets = Array.from(card.querySelectorAll("li")).map((li) => li.textContent);
-    expect(bullets).toEqual([
-      "changing spot",
-      "left forearm",
-      "two weeks",
-      "recent darkening",
-      "bleeding",
-      "bruise pain",
+    const rows = Array.from(card.querySelectorAll("dl > div")).map((row) => [
+      row.querySelector("dt").textContent,
+      row.querySelector("dd").textContent,
     ]);
+    expect(rows).toEqual([
+      ["Symptoms:", "changing spot"],
+      ["Location:", "left forearm"],
+      ["Duration:", "two weeks"],
+      ["Recent change:", "Yes"],
+      ["Bleeding / itching / pain:", "Bleeding/ulceration: Yes; Itching/pain: No"],
+    ]);
+    const bullets = Array.from(card.querySelectorAll("li")).map((li) => li.textContent);
+    expect(bullets).toEqual(["recent darkening", "bleeding", "bruise pain"]);
     expect(card).not.toHaveAttribute("role", "alert");
     expect(card).not.toHaveClass(
       "bg-surface-tile-1",
@@ -651,5 +655,229 @@ describe("Chat screen", () => {
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Describe your symptom")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  });
+
+  it('shows "Not provided" in plain gray for every missing field', async () => {
+    fetch.mockReturnValueOnce(
+      mockJsonResponse({
+        reply: "Thanks, I have recorded your symptom details.",
+        needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
+        symptom_summary: {
+          primary_symptoms: [],
+          body_location: null,
+          duration: "2 weeks", // listed in missing_fields, so shown as Not provided
+          onset: null,
+          severity: null,
+          recent_change: null,
+          bleeding_or_ulceration: null,
+          itching_or_pain: null,
+          red_flags: [],
+          concerns: [],
+          missing_fields: [
+            "body_location",
+            "duration",
+            "recent_change",
+            "bleeding_or_ulceration / itching_or_pain",
+          ],
+        },
+      }),
+    );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, { target: { value: "I noticed something on my skin." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "What I noted" })).toBeInTheDocument();
+    });
+
+    const card = screen.getByRole("region", { name: "What I noted" });
+    const rows = Array.from(card.querySelectorAll("dl > div"));
+    expect(rows).toHaveLength(5);
+    expect(
+      rows.map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]),
+    ).toEqual([
+      ["Symptoms:", "Not provided"],
+      ["Location:", "Not provided"],
+      ["Duration:", "Not provided"],
+      ["Recent change:", "Not provided"],
+      ["Bleeding / itching / pain:", "Not provided"],
+    ]);
+    for (const row of rows) {
+      const dd = row.querySelector("dd");
+      expect(dd).toHaveClass("text-ink-muted-80");
+      expect(dd).not.toHaveClass("text-ink");
+    }
+
+    const note = screen.getByText(
+      "Some details are missing, so the result may be less reliable.",
+    );
+    expect(note).toBeInTheDocument();
+    expect(note.parentElement.querySelector("svg")).toBeInTheDocument();
+    expect(note).toHaveClass("text-ink-muted-80");
+    expect(note.parentElement).not.toHaveAttribute("role", "alert");
+    expect(note.parentElement).not.toHaveClass(
+      "bg-surface-tile-1",
+      "border-primary-on-dark",
+      "text-primary-on-dark",
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
+  });
+
+  it("shows the neutral missing-details note only when missing_fields is non-empty", async () => {
+    const baseSummary = {
+      primary_symptoms: ["dark spot"],
+      body_location: "arm",
+      duration: null,
+      onset: null,
+      severity: null,
+      recent_change: true,
+      bleeding_or_ulceration: false,
+      itching_or_pain: false,
+      red_flags: [],
+      concerns: [],
+    };
+
+    fetch
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          reply: "Thanks.",
+          needs_more_info: false,
+          emergency: false,
+          emergency_categories: [],
+          symptom_summary: { ...baseSummary, missing_fields: ["duration"] },
+        }),
+      )
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          reply: "Thanks.",
+          needs_more_info: false,
+          emergency: false,
+          emergency_categories: [],
+          symptom_summary: { ...baseSummary, missing_fields: [] },
+        }),
+      );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, { target: { value: "A dark spot on my arm." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Some details are missing, so the result may be less reliable."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+
+    const freshInput = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(freshInput, { target: { value: "A dark spot on my arm." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.queryByText("Some details are missing, so the result may be less reliable."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Duration:").nextElementSibling).toHaveTextContent(
+      "Not provided",
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("never renders the What I noted card empty", async () => {
+    fetch.mockReturnValueOnce(
+      mockJsonResponse({
+        reply: "Thanks, I have recorded your symptom details.",
+        needs_more_info: false,
+        emergency: false,
+        emergency_categories: [],
+        symptom_summary: {
+          primary_symptoms: [],
+          body_location: null,
+          duration: null,
+          onset: null,
+          severity: null,
+          recent_change: null,
+          bleeding_or_ulceration: null,
+          itching_or_pain: null,
+          red_flags: [],
+          concerns: [],
+          missing_fields: [],
+        },
+      }),
+    );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, { target: { value: "Hello, something is wrong." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "What I noted" })).toBeInTheDocument();
+    });
+
+    const card = screen.getByRole("region", { name: "What I noted" });
+    expect(card.querySelectorAll("dl > div")).toHaveLength(5);
+    expect(card.querySelectorAll("dd")).toHaveLength(5);
+    expect(screen.getAllByText("Not provided")).toHaveLength(5);
+    expect(card.textContent.trim().length).toBeGreaterThan(0);
+  });
+
+  it("keeps emergency styling when missing_fields is non-empty", async () => {
+    const serverReply =
+      "Please contact emergency services or go to the nearest emergency department immediately.";
+    fetch.mockReturnValueOnce(
+      mockJsonResponse({
+        reply: serverReply,
+        needs_more_info: false,
+        emergency: true,
+        emergency_categories: ["chest pain"],
+        symptom_summary: {
+          primary_symptoms: [],
+          body_location: null,
+          duration: null,
+          onset: null,
+          severity: null,
+          recent_change: null,
+          bleeding_or_ulceration: null,
+          itching_or_pain: null,
+          red_flags: ["chest pain"],
+          concerns: [],
+          missing_fields: ["body_location"],
+        },
+      }),
+    );
+
+    render(<Chat />);
+
+    const input = screen.getByLabelText("Describe your symptom");
+    fireEvent.change(input, { target: { value: "I have chest pain" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Please get medical help now")).toBeInTheDocument();
+    });
+
+    const alertBox = screen.getByRole("alert");
+    expect(alertBox).toHaveTextContent(serverReply);
+    expect(alertBox).toHaveClass("bg-surface-tile-1", "border-primary-on-dark");
+    expect(screen.queryByRole("region", { name: "What I noted" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Some details are missing, so the result may be less reliable."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
   });
 });
