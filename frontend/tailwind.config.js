@@ -28,19 +28,19 @@ export default {
       },
       fontFamily: {
         display: [
-          "SF Pro Display",
-          "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",
+          '"Segoe UI"',
           "Inter",
+          "system-ui",
           "sans-serif",
         ],
         sans: [
-          "SF Pro Text",
-          "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",
+          '"Segoe UI"',
           "Inter",
+          "system-ui",
           "sans-serif",
         ],
       },
