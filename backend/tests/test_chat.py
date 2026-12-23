@@ -17,14 +17,17 @@ from settings import Settings  # noqa: E402
 
 client = TestClient(app)
 
+STRICT_METADATA = {"emergency": False, "emergency_categories": []}
 FOLLOW_UP = {
     "reply": "Where on your body is the symptom located?",
     "needs_more_info": True,
     "symptom_summary": None,
+    **STRICT_METADATA,
 }
 SUMMARY = {
     "reply": chat_route.FALLBACK_SUMMARY_REPLY,
     "needs_more_info": False,
+    **STRICT_METADATA,
     "symptom_summary": {
         "primary_symptoms": ["changing spot"],
         "body_location": "left forearm",
@@ -159,13 +162,7 @@ def test_invalid_schema_retries_primary_then_uses_fallback(monkeypatch) -> None:
         models.append(model)
         if len(models) < 3:
             return _completion(
-                json.dumps(
-                    {
-                        "reply": "Incomplete response",
-                        "needs_more_info": "not a boolean",
-                        "symptom_summary": None,
-                    }
-                )
+                json.dumps({**FOLLOW_UP, "needs_more_info": "not a boolean"})
             )
         return _completion(json.dumps(FOLLOW_UP), model=model)
 
@@ -392,6 +389,7 @@ def test_llm_red_flag_replaces_reply_and_keeps_summary(monkeypatch) -> None:
     llm_payload = {
         "reply": "Thanks, I have what I need.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": llm_summary,
     }
     _configure_llm(monkeypatch, lambda request: _completion(json.dumps(llm_payload)))
@@ -448,6 +446,7 @@ def test_non_emergency_concerns_do_not_set_emergency(monkeypatch) -> None:
     llm_payload = {
         "reply": "Thanks, that is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": {
             **SUMMARY["symptom_summary"],
             "recent_change": True,
@@ -480,6 +479,7 @@ def test_llm_non_emergency_red_flags_are_sanitized(monkeypatch) -> None:
     llm_payload = {
         "reply": "Thanks, that is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": {
             **SUMMARY["symptom_summary"],
             "red_flags": ["recent darkening", "bleeding", "bruise pain"],
@@ -507,6 +507,7 @@ def test_llm_reply_wording_alone_cannot_set_emergency(monkeypatch) -> None:
     llm_payload = {
         "reply": "This sounds urgent, please seek care right away.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": {
             **SUMMARY["symptom_summary"],
             "red_flags": [],
@@ -532,6 +533,7 @@ def test_llm_emergency_category_sanitizes_mixed_flags_and_sets_emergency(monkeyp
     llm_payload = {
         "reply": "Thanks, that is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": {
             **SUMMARY["symptom_summary"],
             "red_flags": ["recent darkening", "loss of consciousness"],
@@ -868,6 +870,7 @@ def test_incomplete_summary_before_cap_reprompts_for_one_combined_question(monke
     incomplete_payload = {
         "reply": "Thanks, that is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": incomplete_summary,
     }
     seen_notes: list[str] = []
@@ -910,6 +913,7 @@ def test_at_cap_with_missing_fields_uses_server_reply_template(monkeypatch) -> N
     incomplete_payload = {
         "reply": "That is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": incomplete_summary,
     }
     _configure_llm(monkeypatch, lambda request: _completion(json.dumps(incomplete_payload)))
@@ -939,6 +943,7 @@ def test_complete_summary_has_no_missing_fields_and_neutral_reply(monkeypatch) -
     llm_payload = {
         "reply": "Thanks, that is enough for me to summarize.",
         "needs_more_info": False,
+        **STRICT_METADATA,
         "symptom_summary": {**SUMMARY["symptom_summary"], "missing_fields": []},
     }
     _configure_llm(monkeypatch, lambda request: _completion(json.dumps(llm_payload)))

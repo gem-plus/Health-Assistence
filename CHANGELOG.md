@@ -5,6 +5,13 @@ Model/eval history lives in the lesion-model-service repo.
 
 ## [Unreleased]
 
+### 2026-12-23 (prompt v4, strict structured outputs)
+
+- **Risk-communication callout (per `AGENTS.md`):** bumped `prompts/symptom_parser.md` to `v4` only to align the required JSON response shape with the strict schema. The "screening aid, not a doctor" framing, emergency category list, neutral completion wording, and fixed emergency reply are unchanged. The model is now explicitly instructed to always return `emergency: false` and `emergency_categories: []`; emergency determination remains server-side from user text and sanitized `red_flags`.
+- Replaced `response_format: {"type": "json_object"}` with OpenRouter strict JSON Schema (`type: json_schema`, `strict: true`, `additionalProperties: false`, all properties required) derived directly from `SymptomChatResponse` / `SymptomSummary` via `model_json_schema()`, plus `provider: {"require_parameters": true}` so incompatible endpoints fail loudly instead of ignoring the schema.
+- Hardened validation: strict/extra-forbid Pydantic models, recursive schema-shape validation (required keys, unknown keys, empty keys, types, enums), and refusal/incomplete-response checks. Added a prompt rule that greetings never erase earlier symptom context.
+- Reason: enforce the existing response contract on every response (including greetings and follow-ups) without weakening validation or silently downgrading the response format.
+
 ### 2026-12-23 (chat UI, incomplete summary honesty)
 
 - **Risk-communication change (explicit callout per `AGENTS.md`):** the chat "What I noted" card now always shows symptoms, location, duration, recent change, and bleeding/itching/pain, displaying "Not provided" for any value that is null or listed in `symptom_summary.missing_fields`. When `missing_fields` is non-empty, a neutral note with an info icon reads "Some details are missing, so the result may be less reliable." above the action buttons. The "screening aid only, not a medical diagnosis" banner and emergency alert styling are unchanged.
