@@ -22,7 +22,6 @@ def _strict_body(request: httpx.Request) -> dict:
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
-    assert body["provider"] == {"require_parameters": True}
     return body
 
 
@@ -41,17 +40,9 @@ def _completion(
 
 
 def test_strict_schema_is_derived_from_existing_pydantic_models() -> None:
-    body = llm_client._build_request_body([], "first-model")
-    assert body["temperature"] == 0.2
-    assert body["max_tokens"] == 600
-    assert body["model"] == "first-model"
-    assert body["messages"] == []
+    from services.llm import strict_json_schema
 
-    response_format = body["response_format"]
-    assert response_format["type"] == "json_schema"
-    assert response_format["json_schema"]["name"] == "symptom_chat_response"
-    assert response_format["json_schema"]["strict"] is True
-    schema = response_format["json_schema"]["schema"]
+    schema = strict_json_schema(llm_client.SymptomChatResponse)
     assert "$defs" not in schema
     assert "$ref" not in json.dumps(schema)
     assert schema["additionalProperties"] is False
@@ -85,6 +76,36 @@ def test_strict_schema_is_derived_from_existing_pydantic_models() -> None:
         "items": {"type": "string"},
         "type": "array",
     }
+
+
+def test_openrouter_adapter_builds_strict_body() -> None:
+    from services.llm import strict_json_schema
+    from services.llm.contracts import LLMRequest, ProviderConfig
+    from services.llm.providers import OpenRouterAdapter
+
+    adapter = OpenRouterAdapter(
+        ProviderConfig("openrouter", "test-key", "https://llm.example/api/v1", "first-model")
+    )
+    request = LLMRequest(
+        messages=({"role": "user", "content": "I have a rash."},),
+        response_schema=llm_client.STRICT_RESPONSE_SCHEMA,
+        response_model=llm_client.SymptomChatResponse,
+        schema_name=llm_client.RESPONSE_SCHEMA_NAME,
+        request_id="test-id",
+    )
+    body = adapter.build_body(request)
+    assert body["temperature"] == 0.2
+    assert body["max_tokens"] == 600
+    assert body["model"] == "first-model"
+    assert body["messages"] == [{"role": "user", "content": "I have a rash."}]
+    assert body["provider"] == {"require_parameters": True}
+    response_format = body["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["name"] == "symptom_chat_response"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["schema"] == strict_json_schema(
+        llm_client.SymptomChatResponse
+    )
 
 
 def test_system_prompt_matches_strict_schema_and_preserves_safety_rules() -> None:
@@ -199,7 +220,8 @@ def test_incompatible_primary_model_fails_loudly_and_failover_keeps_strict_schem
     assert response.json() == {**FOLLOW_UP, **STRICT_METADATA}
     assert models == ["unsupported-model", "unsupported-model", "supported-model"]
     assert delays == [5]
-    assert all(body["provider"] == {"require_parameters": True} for body in bodies)
+    assert all(body["provider"] == {"require_parameters": True} for body in bodies[:2])
+    assert "provider" not in bodies[-1]
 
 
 def test_all_models_incompatible_return_generic_502_without_downgrade(monkeypatch, caplog) -> None:

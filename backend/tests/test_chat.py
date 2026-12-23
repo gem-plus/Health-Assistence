@@ -57,26 +57,53 @@ def _history_with_assistant_turns(count: int) -> list[dict[str, str]]:
 
 
 def _configure_llm(monkeypatch, handler, models: str = "first-model,second-model") -> None:
-    """Configure settings and a mock upstream transport for one test."""
-    monkeypatch.setenv("LLM_API_KEY", "test-key")
-    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/api/v1")
-    monkeypatch.setenv("LLM_MODELS", models)
+    """Configure the provider chain and inject a mocked HTTP transport."""
+    from services.llm import create_llm_service
+
+    primary_model, *fallback_models = [m.strip() for m in models.split(",") if m.strip()]
+    monkeypatch.setenv("PRIMARY_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("PRIMARY_LLM_MODEL", primary_model)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_BASE_URL", "https://llm.example/api/v1")
+    monkeypatch.delenv("OPENROUTER_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("GROQ_TIMEOUT_SECONDS", raising=False)
+    for name in ("FALLBACK_1_LLM_PROVIDER", "FALLBACK_1_LLM_MODEL",
+                 "FALLBACK_2_LLM_PROVIDER", "FALLBACK_2_LLM_MODEL",
+                 "FALLBACK_LLM_PROVIDER", "FALLBACK_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    if fallback_models:
+        monkeypatch.setenv("FALLBACK_1_LLM_PROVIDER", "groq")
+        monkeypatch.setenv("FALLBACK_1_LLM_MODEL", fallback_models[0])
+        monkeypatch.setenv("GROQ_API_KEY", "test-key")
+        monkeypatch.setenv("GROQ_BASE_URL", "https://llm.example/api/v1")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("LLM_MAX_ATTEMPTS", "2")
+    monkeypatch.setenv("LLM_FALLBACK_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("LLM_TOTAL_DEADLINE_SECONDS", "75")
+    monkeypatch.setenv("LLM_BACKOFF_BASE_SECONDS", "5")
+    monkeypatch.setenv("LLM_BACKOFF_JITTER_SECONDS", "0")
+    monkeypatch.setenv("LLM_FALLBACK_ENABLED", "true")
     original_client = httpx.AsyncClient
+    client_factory = lambda timeout: original_client(
+        transport=httpx.MockTransport(handler), timeout=timeout
+    )
     monkeypatch.setattr(
         llm_client,
-        "create_llm_client",
-        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+        "create_llm_service",
+        lambda: create_llm_service(client_factory=client_factory),
     )
 
 
 def _mock_sleep(monkeypatch) -> list[float]:
     """Capture retry delays without waiting during tests."""
+    from services.llm import fallback_manager
+
     delays: list[float] = []
 
     async def fake_sleep(delay: float) -> None:
         delays.append(delay)
 
-    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(fallback_manager.asyncio, "sleep", fake_sleep)
     return delays
 
 
