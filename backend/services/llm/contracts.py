@@ -73,7 +73,7 @@ class LLMRequest:
     schema_name: str
     request_id: str
     temperature: float = 0.2
-    max_tokens: int = 600
+    max_tokens: int = 2048
 
 
 @dataclass(frozen=True)

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     llm_backoff_base_seconds: float = 5.0
     llm_backoff_jitter_seconds: float = 0.0
     llm_fallback_enabled: bool = True
+    llm_max_tokens: int = 2048
 
     # Deprecated single-provider environment variables. Kept only so existing
     # local .env files keep working; new deployments use the provider chain.

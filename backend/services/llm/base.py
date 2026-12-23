@@ -1,6 +1,7 @@
 """Abstract provider interface shared by all LLM adapters."""
 
 from abc import ABC, abstractmethod
+from logging import getLogger
 from typing import Any, Callable
 
 import httpx
@@ -14,6 +15,7 @@ from services.llm.contracts import (
 )
 
 BAD_FINISH_REASONS = frozenset({"length", "content_filter"})
+logger = getLogger(__name__)
 
 
 def create_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
@@ -68,7 +70,9 @@ def extract_chat_completion(
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ProviderError(ErrorCategory.INCOMPLETE_RESPONSE)
     choice = choices[0]
-    if choice.get("finish_reason") in BAD_FINISH_REASONS:
+    finish_reason = choice.get("finish_reason")
+    if finish_reason in BAD_FINISH_REASONS:
+        logger.warning("llm_bad_finish_reason finish_reason=%s", finish_reason)
         raise ProviderError(ErrorCategory.INCOMPLETE_RESPONSE)
     message = choice.get("message")
     if not isinstance(message, dict):

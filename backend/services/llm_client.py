@@ -5,6 +5,7 @@ Provider selection, HTTP calls, retries/fallback, and structured-output validati
 live in services/llm/. Re-exports keep existing application imports unchanged.
 """
 
+import json
 import logging
 from pathlib import Path
 from typing import Callable
@@ -66,6 +67,44 @@ def parse_structured_response(content: str) -> SymptomChatResponse:
     return result if isinstance(result, SymptomChatResponse) else SymptomChatResponse.model_validate(result)
 
 
+def _assistant_history_to_json(content: str) -> str:
+    """Wrap plain-text assistant history in the response JSON shape expected by the model."""
+    try:
+        parsed = json.loads(content)
+        if isinstance(parsed, dict) and "reply" in parsed:
+            return content
+    except (TypeError, ValueError):
+        pass
+    return json.dumps(
+        {
+            "reply": content,
+            "needs_more_info": True,
+            "symptom_summary": None,
+            "emergency": False,
+            "emergency_categories": [],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _normalize_conversation_for_llm(
+    conversation: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Normalize assistant turns for the provider without changing server-side logic."""
+    normalized: list[dict[str, str]] = []
+    for message in conversation:
+        if message.get("role") == "assistant":
+            normalized.append(
+                {
+                    **message,
+                    "content": _assistant_history_to_json(message.get("content", "")),
+                }
+            )
+        else:
+            normalized.append(dict(message))
+    return normalized
+
+
 async def request_symptom_intake(
     conversation: list[dict[str, str]],
     extra_system_note: str | None = None,
@@ -78,7 +117,7 @@ async def request_symptom_intake(
     ]
     if extra_system_note:
         messages.append({"role": "system", "content": extra_system_note})
-    messages.extend(conversation)
+    messages.extend(_normalize_conversation_for_llm(conversation))
 
     service = (service_factory or create_llm_service)()
     try:

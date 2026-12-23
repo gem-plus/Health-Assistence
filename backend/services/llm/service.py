@@ -27,7 +27,9 @@ class LLMService:
         backoff_base_seconds: float = 5.0,
         backoff_max_seconds: float = 15.0,
         backoff_jitter_seconds: float = 0.0,
+        max_tokens: int = 2048,
     ) -> None:
+        self.max_tokens = max_tokens
         self._manager = ProviderFallbackManager(
             configs,
             max_attempts_per_provider=max_attempts_per_provider,
@@ -47,7 +49,7 @@ class LLMService:
         *,
         schema_name: str = RESPONSE_SCHEMA_NAME,
         temperature: float = 0.2,
-        max_tokens: int = 600,
+        max_tokens: int | None = None,
         request_id: str | None = None,
     ) -> LLMResponse:
         """Run one logical request with the same messages and schema on every attempt."""
@@ -58,7 +60,7 @@ class LLMService:
             schema_name=schema_name,
             request_id=request_id or uuid4().hex[:12],
             temperature=temperature,
-            max_tokens=max_tokens,
+            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
         )
         return await self._manager.complete(request)
 
@@ -82,4 +84,5 @@ def create_llm_service(
         total_deadline_seconds=settings.llm_total_deadline_seconds,  # type: ignore[attr-defined]
         backoff_base_seconds=settings.llm_backoff_base_seconds,  # type: ignore[attr-defined]
         backoff_jitter_seconds=settings.llm_backoff_jitter_seconds,  # type: ignore[attr-defined]
+        max_tokens=settings.llm_max_tokens,  # type: ignore[attr-defined]
     )

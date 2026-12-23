@@ -147,7 +147,8 @@ class ProviderFallbackManager:
             attempts = (
                 self.max_fallback_attempts if is_fallback else self.max_attempts_per_provider
             )
-            for attempt in range(1, attempts + 1):
+            attempt = 1
+            while attempt <= attempts:
                 remaining = deadline - perf_counter()
                 if remaining <= 0:
                     self._log(
@@ -215,7 +216,19 @@ class ProviderFallbackManager:
                     if error.category not in RETRYABLE_CATEGORIES:
                         stop_chain = True
                         break
-                    if attempt < attempts:
+                    can_retry = attempt < attempts
+                    if (
+                        not can_retry
+                        and is_fallback
+                        and attempt == 1
+                        and error.category == ErrorCategory.VALIDATION_ERROR
+                        and error.error_code == "json_validate_failed"
+                    ):
+                        # One retry for provider JSON validation failures (e.g. Groq json_validate_failed),
+                        # even when fallback is configured for a single attempt.
+                        can_retry = True
+                        attempts = attempt + 1
+                    if can_retry:
                         delay = self._backoff_delay(attempt, error.retry_after)
                         remaining = deadline - perf_counter()
                         if remaining <= 0:
@@ -226,6 +239,10 @@ class ProviderFallbackManager:
                             )
                             raise LLMServiceError
                         await asyncio.sleep(min(delay, remaining))
+                        attempt += 1
+                        continue
+                    break
+                attempt += 1
 
             if stop_chain:
                 break

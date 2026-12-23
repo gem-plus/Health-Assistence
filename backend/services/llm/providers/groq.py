@@ -7,7 +7,6 @@ from services.llm.capabilities import schema_error_category
 from services.llm.contracts import ErrorCategory, LLMRequest, ProviderCapabilities
 from services.llm.schemas import strict_response_format
 
-
 class GroqAdapter(LLMProvider):
     """Adapter for Groq's chat completions API."""
 
@@ -28,16 +27,16 @@ class GroqAdapter(LLMProvider):
             "messages": [dict(message) for message in request.messages],
             "model": self.config.model,
             "temperature": request.temperature,
-            # Groq deprecated max_tokens in favor of max_completion_tokens.
             "max_completion_tokens": request.max_tokens,
             "response_format": strict_response_format(
-                request.response_schema, request.schema_name
+                request.response_schema,
+                request.schema_name,
             ),
         }
-        # GPT-OSS defaults to medium reasoning effort, which consumes the same
-        # completion budget and can truncate the strict JSON response.
+
         if "gpt-oss" in self.config.model.casefold():
             body["reasoning_effort"] = "low"
+
         return body
 
     def extract_content(
@@ -53,6 +52,10 @@ class GroqAdapter(LLMProvider):
         if status_code in (500, 502, 503, 504):
             return ErrorCategory.SERVER_ERROR
         if status_code in (400, 404):
+            if isinstance(payload, dict):
+                error = payload.get("error")
+                if isinstance(error, dict) and error.get("code") == "json_validate_failed":
+                    return ErrorCategory.VALIDATION_ERROR
             if schema_error_category(payload):
                 return ErrorCategory.UNSUPPORTED_SCHEMA
             if status_code == 404:

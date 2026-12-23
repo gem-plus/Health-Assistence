@@ -85,23 +85,40 @@ def _strict_json_schema(model: type[BaseModel]) -> dict[str, Any]:
                 continue
             if key == "anyOf" and isinstance(value, list):
                 variants = [_normalize(part) for part in value]
-                non_null = [part for part in variants if part.get("type") != "null"]
+            
+                non_null = [
+                    part for part in variants
+                    if part.get("type") != "null"
+                ]
+            
                 nulls = len(variants) - len(non_null)
-                base_type = non_null[0].get("type") if len(non_null) == 1 else None
-                if nulls == 1 and isinstance(base_type, str) and base_type in {
-                    "string",
-                    "boolean",
-                    "integer",
-                    "number",
-                }:
-                    scalar = dict(non_null[0])
-                    scalar["type"] = [base_type, "null"]
-                    if "enum" in scalar:
-                        scalar["enum"] = [*scalar["enum"], None]
-                    result.update(scalar)
+            
+                if nulls == 1 and len(non_null) == 1:
+                    base = non_null[0]
+            
+                    if base.get("type") == "object":
+                        result["anyOf"] = [
+                            base,
+                            {"type": "null"}
+                        ]
+                    elif base.get("type") in {
+                        "string", "boolean", "integer", "number"
+                    }:
+                        scalar = dict(base)
+                        scalar["type"] = [base["type"], "null"]
+            
+                        if "enum" in scalar:
+                            scalar["enum"] = [
+                                *scalar["enum"], None
+                            ]
+            
+                        result.update(scalar)
+                    else:
+                        result["anyOf"] = variants
                 else:
                     result["anyOf"] = variants
-                continue
+            
+                continue			
             if key == "properties" and isinstance(value, dict):
                 result[key] = {name: _normalize(prop) for name, prop in value.items()}
                 continue

@@ -95,7 +95,7 @@ def test_openrouter_adapter_builds_strict_body() -> None:
     )
     body = adapter.build_body(request)
     assert body["temperature"] == 0.2
-    assert body["max_tokens"] == 600
+    assert body["max_tokens"] == 2048
     assert body["model"] == "first-model"
     assert body["messages"] == [{"role": "user", "content": "I have a rash."}]
     assert body["provider"] == {"require_parameters": True}
@@ -110,8 +110,9 @@ def test_openrouter_adapter_builds_strict_body() -> None:
 
 def test_system_prompt_matches_strict_schema_and_preserves_safety_rules() -> None:
     prompt = llm_client._system_prompt()
-    assert prompt.startswith("v4")
-    assert "screening aid, not a doctor" in prompt
+    assert prompt.startswith("v6")
+    assert "health screening aid" in prompt
+    assert "not a doctor" in prompt
     assert "Never diagnose" in prompt
     assert "A greeting, thanks, or test message never erases symptom information" in prompt
     for field in llm_client.SymptomChatResponse.model_fields:
@@ -272,7 +273,11 @@ def test_greeting_after_symptom_context_keeps_conversation_and_full_json_shape(m
     assert response.json()["symptom_summary"] is None
     assert seen_messages[0]["role"] == "system"
     assert "never erases symptom information" in seen_messages[0]["content"]
-    assert seen_messages[1:] == history
+    forwarded = seen_messages[1:]
+    assert forwarded[0] == history[0]
+    assert forwarded[1]["role"] == "assistant"
+    assert json.loads(forwarded[1]["content"])["reply"] == history[1]["content"]
+    assert forwarded[2] == history[2]
 
 
 def test_greeting_only_response_has_full_required_json_shape(monkeypatch) -> None:
@@ -287,3 +292,6 @@ def test_greeting_only_response_has_full_required_json_shape(monkeypatch) -> Non
     assert set(response.json()) == set(llm_client.SymptomChatResponse.model_fields)
     assert response.json()["emergency"] is False
     assert response.json()["emergency_categories"] == []
+
+
+

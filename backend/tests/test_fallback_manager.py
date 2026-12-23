@@ -202,8 +202,8 @@ def test_primary_failure_triggers_fallback_with_same_messages_and_strict_schema(
     assert all(body["messages"] == all_bodies[0]["messages"] for body in all_bodies)
     assert all(body["response_format"] == all_bodies[0]["response_format"] for body in all_bodies)
     assert all(body["temperature"] == 0.2 for body in all_bodies)
-    assert all(body["max_tokens"] == 600 for body in primary_bodies)
-    assert all(body["max_completion_tokens"] == 600 for body in fallback_bodies)
+    assert all(body["max_tokens"] == 2048 for body in primary_bodies)
+    assert all(body["max_completion_tokens"] == 2048 for body in fallback_bodies)
     assert all(body["provider"] == {"require_parameters": True} for body in primary_bodies)
     assert f"failure_category={expected_category}" in caplog.text
     assert "llm_fallback_selected" in caplog.text
@@ -481,4 +481,9 @@ def test_greeting_after_symptoms_preserves_context_and_full_json_shape(monkeypat
     response = client.post("/chat", json={"messages": history})
     assert response.status_code == 200
     assert seen_chat[0][0]["role"] == "system"
-    assert seen_chat[0][1:] == history
+    forwarded = seen_chat[0][1:]
+    assert forwarded[0] == history[0]
+    assert forwarded[1]["role"] == "assistant"
+    assert json.loads(forwarded[1]["content"])["reply"] == history[1]["content"]
+    assert forwarded[2] == history[2]
+

@@ -94,7 +94,7 @@ def test_groq_adapter_auth_endpoint_and_identical_strict_schema() -> None:
         ProviderConfig("openrouter", "or-secret", "https://or.example/v1", "model-a")
     ).build_body(REQUEST)["response_format"]
     assert body["temperature"] == 0.2
-    assert body["max_completion_tokens"] == 600
+    assert body["max_completion_tokens"] == 2048
     assert body["reasoning_effort"] == "low"
 
 
@@ -242,3 +242,4 @@ def test_extract_chat_completion_returns_content_usage_and_model() -> None:
     assert content == "{}"
     assert usage == {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
     assert model == "provider-model-id"
+

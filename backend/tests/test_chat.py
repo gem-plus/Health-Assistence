@@ -76,6 +76,11 @@ def _configure_llm(monkeypatch, handler, models: str = "first-model,second-model
         monkeypatch.setenv("FALLBACK_1_LLM_MODEL", fallback_models[0])
         monkeypatch.setenv("GROQ_API_KEY", "test-key")
         monkeypatch.setenv("GROQ_BASE_URL", "https://llm.example/api/v1")
+    else:
+        monkeypatch.setenv("FALLBACK_1_LLM_PROVIDER", "")
+        monkeypatch.setenv("FALLBACK_1_LLM_MODEL", "")
+        monkeypatch.setenv("FALLBACK_2_LLM_PROVIDER", "")
+        monkeypatch.setenv("FALLBACK_2_LLM_MODEL", "")
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "30")
     monkeypatch.setenv("LLM_MAX_ATTEMPTS", "2")
     monkeypatch.setenv("LLM_FALLBACK_MAX_ATTEMPTS", "1")
@@ -1051,3 +1056,4 @@ def test_followups_counted_only_after_first_nontrivial_user_message(monkeypatch)
         [chat_route.ChatMessage(**message).model_dump() for message in history]
     ) == cap
     assert chat_service_module.FOLLOWUP_LIMIT_NOTE in seen_notes
+
