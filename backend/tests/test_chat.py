@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import app  # noqa: E402
 from routes import chat as chat_route  # noqa: E402
-from services import llm_client  # noqa: E402
+from services import chat_service as chat_service_module, llm_client  # noqa: E402
 from settings import Settings  # noqa: E402
 
 client = TestClient(app)
@@ -25,7 +25,7 @@ FOLLOW_UP = {
     **STRICT_METADATA,
 }
 SUMMARY = {
-    "reply": chat_route.FALLBACK_SUMMARY_REPLY,
+    "reply": chat_service_module.FALLBACK_SUMMARY_REPLY,
     "needs_more_info": False,
     **STRICT_METADATA,
     "symptom_summary": {
@@ -233,7 +233,14 @@ def test_primary_failure_without_fallback_returns_generic_502(monkeypatch) -> No
     response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have pain."}]})
 
     assert response.status_code == 502
-    assert response.json()["detail"] == llm_client.GENERIC_UPSTREAM_MESSAGE
+    assert response.json() == {
+        "success": False,
+        "error": {
+            "code": "LLM_PROVIDER_ERROR",
+            "message": llm_client.GENERIC_UPSTREAM_MESSAGE,
+            "details": None,
+        },
+    }
     assert calls == 2
     assert delays == [5]
 
@@ -276,7 +283,7 @@ def test_emergency_phrase_skips_llm(monkeypatch) -> None:
 
     _configure_llm(monkeypatch, unexpected_call)
     monkeypatch.delenv("EMERGENCY_NUMBER_TEXT", raising=False)
-    monkeypatch.setattr(chat_route, "get_settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(chat_service_module, "get_settings", lambda: Settings(_env_file=None))
     response = client.post(
         "/chat",
         json={"messages": [{"role": "user", "content": "I have chest pain."}]},
@@ -494,7 +501,7 @@ def test_non_emergency_concerns_do_not_set_emergency(monkeypatch) -> None:
     assert body["needs_more_info"] is False
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"] == chat_service_module.FALLBACK_SUMMARY_REPLY
     assert "enough" not in body["reply"].casefold()
     assert body["symptom_summary"]["red_flags"] == []
     assert body["symptom_summary"]["concerns"] == concerns
@@ -526,7 +533,7 @@ def test_llm_non_emergency_red_flags_are_sanitized(monkeypatch) -> None:
     assert body["emergency_categories"] == []
     assert body["symptom_summary"]["red_flags"] == []
     assert body["symptom_summary"]["concerns"] == concerns
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"] == chat_service_module.FALLBACK_SUMMARY_REPLY
     assert "enough" not in body["reply"].casefold()
 
 
@@ -552,7 +559,7 @@ def test_llm_reply_wording_alone_cannot_set_emergency(monkeypatch) -> None:
     body = response.json()
     assert body["emergency"] is False
     assert body["emergency_categories"] == []
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"] == chat_service_module.FALLBACK_SUMMARY_REPLY
     assert "enough" not in body["reply"].casefold()
 
 
@@ -641,7 +648,7 @@ def test_followup_cap_below_limit_does_not_send_note(monkeypatch) -> None:
         messages = json.loads(request.content)["messages"]
         seen_note = any(
             message["role"] == "system"
-            and message["content"] == chat_route.FOLLOWUP_LIMIT_NOTE
+            and message["content"] == chat_service_module.FOLLOWUP_LIMIT_NOTE
             for message in messages
         )
         return _completion(json.dumps(FOLLOW_UP))
@@ -675,7 +682,7 @@ def test_followup_cap_stubborn_llm_retries_once_then_summarizes(monkeypatch) -> 
 
     assert response.status_code == 200
     assert calls == 2
-    assert all(note == chat_route.FOLLOWUP_LIMIT_NOTE for note in notes)
+    assert all(note == chat_service_module.FOLLOWUP_LIMIT_NOTE for note in notes)
     assert response.json() == SUMMARY_RESPONSE
 
 
@@ -767,7 +774,7 @@ def test_followup_cap_upstream_error_on_retry_falls_back(monkeypatch) -> None:
     ],
 )
 def test_trivial_user_message_detection(text: str, expected_trivial: bool) -> None:
-    assert chat_route._is_trivial_user_message(text) is expected_trivial
+    assert chat_service_module._is_trivial_user_message(text) is expected_trivial
 
 
 def test_trivial_greeting_history_does_not_use_followup_cap(monkeypatch) -> None:
@@ -799,7 +806,7 @@ def test_trivial_greeting_history_does_not_use_followup_cap(monkeypatch) -> None
 
     assert response.status_code == 200
     assert calls == 1
-    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+    assert all(note != chat_service_module.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
     assert response.json() == FOLLOW_UP_RESPONSE
 
 
@@ -824,7 +831,7 @@ def test_assistant_greetings_do_not_use_followup_cap(monkeypatch) -> None:
     response = client.post("/chat", json={"messages": history})
 
     assert response.status_code == 200
-    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+    assert all(note != chat_service_module.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
     assert cap == 4
     assert response.json() == FOLLOW_UP_RESPONSE
 
@@ -856,7 +863,7 @@ def test_greeting_only_conversation_never_triggers_a_summary(monkeypatch) -> Non
     assert body["needs_more_info"] is True
     assert body["symptom_summary"] is None
     assert body["emergency"] is False
-    assert all(note != chat_route.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
+    assert all(note != chat_service_module.FOLLOWUP_LIMIT_NOTE for note in seen_notes)
 
 
 def test_user_message_safety_cap_returns_fixed_reply_without_calling_llm(monkeypatch) -> None:
@@ -876,7 +883,7 @@ def test_user_message_safety_cap_returns_fixed_reply_without_calling_llm(monkeyp
 
     assert response.status_code == 200
     assert response.json() == {
-        "reply": chat_route.MAX_USER_MESSAGES_REPLY,
+        "reply": chat_service_module.MAX_USER_MESSAGES_REPLY,
         "needs_more_info": False,
         "symptom_summary": None,
         "emergency": False,
@@ -987,7 +994,7 @@ def test_complete_summary_has_no_missing_fields_and_neutral_reply(monkeypatch) -
     assert response.status_code == 200
     body = response.json()
     assert body["symptom_summary"]["missing_fields"] == []
-    assert body["reply"] == chat_route.FALLBACK_SUMMARY_REPLY
+    assert body["reply"] == chat_service_module.FALLBACK_SUMMARY_REPLY
     assert "enough" not in body["reply"].casefold()
 
 
@@ -1040,7 +1047,7 @@ def test_followups_counted_only_after_first_nontrivial_user_message(monkeypatch)
     response = client.post("/chat", json={"messages": history})
 
     assert response.status_code == 200
-    assert chat_route._count_followups_asked(
-        [chat_route.ChatMessage(**message) for message in history]
+    assert chat_service_module._count_followups_asked(
+        [chat_route.ChatMessage(**message).model_dump() for message in history]
     ) == cap
-    assert chat_route.FOLLOWUP_LIMIT_NOTE in seen_notes
+    assert chat_service_module.FOLLOWUP_LIMIT_NOTE in seen_notes

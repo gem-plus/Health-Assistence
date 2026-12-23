@@ -1,12 +1,13 @@
-"""Routes for rule-based multimodal risk assessment."""
+"""Route for rule-based multimodal risk assessment."""
 
 import math
 
 from fastapi import APIRouter
 from pydantic import BaseModel, field_validator, model_validator
 
+from controllers import assess_controller
 from risk import config
-from risk.engine import AssessResult, assess as run_assess
+from risk.engine import AssessResult
 from services.llm_client import SymptomSummary
 
 router = APIRouter(prefix="/assess", tags=["assess"])
@@ -61,4 +62,4 @@ class AssessRequest(BaseModel):
 @router.post("", response_model=AssessResult)
 async def assess_endpoint(request: AssessRequest) -> AssessResult:
     """Assess screening risk deterministically from image probabilities and symptoms."""
-    return run_assess(request.image_probabilities, request.symptom_summary)
+    return assess_controller.handle_assess(request)

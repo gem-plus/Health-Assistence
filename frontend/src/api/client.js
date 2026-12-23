@@ -2,11 +2,12 @@ const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const CHAT_TIMEOUT_MS = 90_000;
 
 export class ApiError extends Error {
-  constructor(message, { status = null, code = "unknown_error" } = {}) {
+  constructor(message, { status = null, code = "UNKNOWN_ERROR", details = null } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -15,23 +16,46 @@ function getApiBaseUrl() {
   return configured.replace(/\/+$/, "");
 }
 
+// Fallback mapping for non-standard or legacy error bodies.
 function mapStatusToError(status) {
   if (status === 422) {
     return new ApiError(
       "Your message could not be processed. Please make sure it is between 1 and 2000 characters.",
-      { status, code: "invalid_input" },
+      { status, code: "VALIDATION_ERROR" },
     );
   }
-  if (status === 502) {
+  if (status === 502 || status === 503) {
     return new ApiError(
       "The screening service is temporarily unavailable. Please try again shortly.",
-      { status, code: "service_unavailable" },
+      { status, code: status === 502 ? "LLM_PROVIDER_ERROR" : "SERVICE_UNAVAILABLE" },
+    );
+  }
+  if (status === 504) {
+    return new ApiError(
+      "The request timed out while waiting for the server. Please try again.",
+      { status, code: "SERVICE_TIMEOUT" },
     );
   }
   return new ApiError(
     "Something went wrong while contacting the screening service. Please try again.",
-    { status, code: "http_error" },
+    { status, code: "HTTP_ERROR" },
   );
+}
+
+async function apiErrorFromResponse(response) {
+  try {
+    const data = await response.json();
+    if (data?.success === false && data?.error?.code && data?.error?.message) {
+      return new ApiError(data.error.message, {
+        status: response.status,
+        code: data.error.code,
+        details: data.error.details ?? null,
+      });
+    }
+  } catch {
+    // Non-JSON or unexpected body: fall back to a safe status-based message.
+  }
+  return mapStatusToError(response.status);
 }
 
 /**
@@ -56,19 +80,19 @@ export async function sendChat(messages) {
     if (error && error.name === "AbortError") {
       throw new ApiError(
         "The request timed out while waiting for the server. Please try again.",
-        { code: "timeout" },
+        { code: "TIMEOUT" },
       );
     }
     throw new ApiError(
       "Unable to reach the screening service. Please check your connection and try again.",
-      { code: "network_error" },
+      { code: "NETWORK_ERROR" },
     );
   } finally {
     clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
-    throw mapStatusToError(response.status);
+    throw await apiErrorFromResponse(response);
   }
 
   try {
@@ -76,7 +100,7 @@ export async function sendChat(messages) {
   } catch {
     throw new ApiError(
       "Received an unexpected response from the screening service. Please try again.",
-      { status: response.status, code: "invalid_response" },
+      { status: response.status, code: "INVALID_RESPONSE" },
     );
   }
 }

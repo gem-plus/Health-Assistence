@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import app  # noqa: E402
-from routes import image_screen  # noqa: E402
+from services import image_screen_service  # noqa: E402
 
 client = TestClient(app)
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"test image content"
@@ -32,7 +32,7 @@ def test_health_check_returns_ok() -> None:
 
 
 def test_parse_model_response_selects_top_class() -> None:
-    result = image_screen.parse_model_response({"probabilities": PROBABILITIES})
+    result = image_screen_service.parse_model_response({"probabilities": PROBABILITIES})
 
     assert result.top_class == "mel"
     assert result.probabilities == PROBABILITIES
@@ -49,7 +49,7 @@ def test_image_screen_forwards_valid_upload_to_mock_service(monkeypatch) -> None
     monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example/")
     monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
     monkeypatch.setattr(
-        image_screen,
+        image_screen_service,
         "create_model_service_client",
         lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
     )
@@ -73,7 +73,7 @@ def test_image_screen_rejects_unsupported_or_oversized_uploads() -> None:
         files={
             "file": (
                 "large.png",
-                PNG_BYTES + b"x" * image_screen.MAX_IMAGE_SIZE_BYTES,
+                PNG_BYTES + b"x" * image_screen_service.MAX_IMAGE_SIZE_BYTES,
                 "image/png",
             )
         },
@@ -95,7 +95,7 @@ def test_image_screen_retries_503_then_returns_safe_502(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
     monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
     monkeypatch.setattr(
-        image_screen,
+        image_screen_service,
         "create_model_service_client",
         lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
     )
@@ -107,9 +107,14 @@ def test_image_screen_retries_503_then_returns_safe_502(monkeypatch) -> None:
 
     assert request_count == 2
     assert response.status_code == 502
-    assert response.json()["detail"] == (
-        "The model service is temporarily unavailable. Please try again shortly."
-    )
+    assert response.json() == {
+        "success": False,
+        "error": {
+            "code": "LLM_PROVIDER_ERROR",
+            "message": "The model service is temporarily unavailable. Please try again shortly.",
+            "details": None,
+        },
+    }
 
 
 def test_image_screen_retries_timeout_then_returns_safe_502(monkeypatch) -> None:
@@ -124,7 +129,7 @@ def test_image_screen_retries_timeout_then_returns_safe_502(monkeypatch) -> None
     monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
     monkeypatch.setenv("MODEL_SERVICE_API_KEY", "test-key")
     monkeypatch.setattr(
-        image_screen,
+        image_screen_service,
         "create_model_service_client",
         lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
     )
@@ -135,7 +140,12 @@ def test_image_screen_retries_timeout_then_returns_safe_502(monkeypatch) -> None
     )
 
     assert request_count == 2
-    assert response.status_code == 502
-    assert response.json()["detail"] == (
-        "The model service timed out. Please try again shortly."
-    )
+    assert response.status_code == 504
+    assert response.json() == {
+        "success": False,
+        "error": {
+            "code": "SERVICE_TIMEOUT",
+            "message": "The model service timed out. Please try again shortly.",
+            "details": None,
+        },
+    }

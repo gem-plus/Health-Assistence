@@ -193,7 +193,8 @@ def test_refusal_and_incomplete_completions_return_generic_502(
     )
 
     assert response.status_code == 502
-    assert response.json()["detail"] == llm_client.GENERIC_UPSTREAM_MESSAGE
+    assert response.json()["error"]["code"] == "LLM_PROVIDER_ERROR"
+    assert response.json()["error"]["message"] == llm_client.GENERIC_UPSTREAM_MESSAGE
     assert delays == [5]
 
 
@@ -240,7 +241,8 @@ def test_all_models_incompatible_return_generic_502_without_downgrade(monkeypatc
     response = client.post("/chat", json={"messages": [{"role": "user", "content": "I have a rash."}]})
 
     assert response.status_code == 502
-    assert response.json()["detail"] == llm_client.GENERIC_UPSTREAM_MESSAGE
+    assert response.json()["error"]["code"] == "LLM_PROVIDER_ERROR"
+    assert response.json()["error"]["message"] == llm_client.GENERIC_UPSTREAM_MESSAGE
     assert "private details" not in response.text
     assert "private details" not in caplog.text
     assert "error_code=no_endpoints_found" in caplog.text

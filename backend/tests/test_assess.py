@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from main import app  # noqa: E402
 from risk import config  # noqa: E402
 from risk.engine import RiskLevel, assess  # noqa: E402
-from routes.chat import EMERGENCY_PHRASES  # noqa: E402
+from services.chat_service import EMERGENCY_PHRASES  # noqa: E402
 from services.llm_client import SymptomSummary  # noqa: E402
 
 client = TestClient(app)

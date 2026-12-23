@@ -5,7 +5,7 @@ from enum import Enum
 from pydantic import BaseModel
 
 from risk import config
-from routes.chat import EMERGENCY_PHRASES
+from services.chat_service import EMERGENCY_PHRASES
 from services.llm_client import SymptomSummary
 
 
