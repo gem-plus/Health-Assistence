@@ -1,10 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import { sendChat } from "../api/client";
+import { analyzeImage, sendChat } from "../api/client";
+import { preparePhotoFile } from "../utils/photoFile";
 
 const MAX_MESSAGE_CHARS = 2000;
 const SLOW_SERVER_DELAY_MS = 5000;
 const NEAR_BOTTOM_THRESHOLD_PX = 80;
 const MAX_TEXTAREA_HEIGHT_PX = 150;
+const PHOTO_SUCCESS_MESSAGE =
+  "Thanks, I received your photo. I will use it together with your symptoms in the next step.";
+const PHOTO_SKIP_MESSAGE =
+  "No problem. The result will be based on your symptoms only and may be less reliable.";
+const PHOTO_TIPS = [
+  "Good light",
+  "In focus",
+  "Spot fills most of the frame",
+  "No filters",
+];
+const CHAT_ROLES = new Set(["user", "assistant"]);
 
 const LOCAL_GREETING =
   "Hello. Please describe your symptom — including where it is, how long it has been present, and whether it has changed recently.";
@@ -39,6 +51,21 @@ function InfoIcon() {
     >
       <circle cx="10" cy="10" r="8" />
       <path d="M10 9v5M10 6.2h.01" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg
+      className="h-5 w-5 shrink-0 text-ink"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      aria-hidden="true"
+    >
+      <path d="M10 4v12M4 10h12" strokeLinecap="round" />
     </svg>
   );
 }
@@ -186,8 +213,21 @@ function Chat() {
   const [symptomSummary, setSymptomSummary] = useState(null);
   const [showComingSoon, setShowComingSoon] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [photoStatus, setPhotoStatus] = useState("none");
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoUrl, setPhotoUrl] = useState(null);
+  const [photoError, setPhotoError] = useState("");
+  const [photoAccepted, setPhotoAccepted] = useState(false);
+  const [imageResult, setImageResult] = useState(null);
+  const [isPhotoUploading, setIsPhotoUploading] = useState(false);
+  const [isPhotoSlowServer, setIsPhotoSlowServer] = useState(false);
 
   const slowTimerRef = useRef(null);
+  const photoSlowTimerRef = useRef(null);
+  const photoUrlRef = useRef(null);
+  const photoTurnIdRef = useRef(null);
+  const photoRequestIdRef = useRef(0);
+  const fileInputRef = useRef(null);
   const nextIdRef = useRef(1);
   const scrollContainerRef = useRef(null);
   const textareaRef = useRef(null);
@@ -200,6 +240,9 @@ function Chat() {
   const hasEmergency = turns.some((turn) => turn.emergency === true);
   const isComplete = symptomSummary !== null;
   const isIntakeEnded = hasEmergency || isComplete;
+  const showPhotoBanner = isComplete && !hasEmergency && photoStatus === "none";
+  const canContinue =
+    isComplete && (photoStatus === "ready" || photoStatus === "skipped");
   const notedFields = getNotedFields(symptomSummary);
   const notedConcerns = getNotedConcerns(symptomSummary);
   const hasMissingFields = Array.isArray(symptomSummary?.missing_fields)
@@ -211,6 +254,13 @@ function Chat() {
       if (slowTimerRef.current !== null) {
         clearTimeout(slowTimerRef.current);
       }
+      if (photoSlowTimerRef.current !== null) {
+        clearTimeout(photoSlowTimerRef.current);
+      }
+      if (photoUrlRef.current && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(photoUrlRef.current);
+      }
+      photoUrlRef.current = null;
     };
   }, []);
 
@@ -240,7 +290,18 @@ function Chat() {
     } else {
       setShowJumpToLatest(true);
     }
-  }, [turns.length, isLoading, errorMessage, symptomSummary, showComingSoon]);
+  }, [
+    turns.length,
+    isLoading,
+    errorMessage,
+    symptomSummary,
+    showComingSoon,
+    photoStatus,
+    photoError,
+    photoAccepted,
+    isPhotoUploading,
+    isPhotoSlowServer,
+  ]);
 
   useEffect(() => {
     if (wasLoadingRef.current && !isLoading) {
@@ -304,10 +365,12 @@ function Chat() {
     }, SLOW_SERVER_DELAY_MS);
 
     try {
-      const payload = turnsToSend.map(({ role, content }) => ({
-        role,
-        content,
-      }));
+      const payload = turnsToSend
+        .filter(({ role }) => CHAT_ROLES.has(role))
+        .map(({ role, content }) => ({
+          role,
+          content,
+        }));
       const data = await sendChat(payload);
       const isEmergency = data.emergency === true;
       const replyId = `turn-${nextIdRef.current++}`;
@@ -346,7 +409,8 @@ function Chat() {
       isIntakeEnded ||
       !trimmed ||
       trimmed.length > MAX_MESSAGE_CHARS ||
-      isLoading
+      isLoading ||
+      isPhotoUploading
     ) {
       return;
     }
@@ -382,15 +446,162 @@ function Chat() {
   }
 
   function handleRetry() {
-    if (isLoading || isIntakeEnded || turns.length === 0) {
+    if (isLoading || isPhotoUploading || isIntakeEnded || turns.length === 0) {
       return;
     }
     void submitTurns(turns);
   }
 
+  function clearPhotoSlowTimer() {
+    if (photoSlowTimerRef.current !== null) {
+      clearTimeout(photoSlowTimerRef.current);
+      photoSlowTimerRef.current = null;
+    }
+    setIsPhotoSlowServer(false);
+  }
+
+  function revokePhotoUrl() {
+    if (photoUrlRef.current && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(photoUrlRef.current);
+    }
+    photoUrlRef.current = null;
+    setPhotoUrl(null);
+  }
+
+  function openPhotoPicker() {
+    fileInputRef.current?.click();
+  }
+
+  function removePhotoTurn() {
+    const turnId = photoTurnIdRef.current;
+    photoTurnIdRef.current = null;
+    if (turnId !== null) {
+      setTurns((prev) => prev.filter((turn) => turn.id !== turnId));
+    }
+  }
+
+  async function uploadPhoto(fileToSend) {
+    const requestId = ++photoRequestIdRef.current;
+    setIsPhotoUploading(true);
+    setPhotoError("");
+    setPhotoAccepted(false);
+    clearPhotoSlowTimer();
+    photoSlowTimerRef.current = setTimeout(() => {
+      setIsPhotoSlowServer(true);
+    }, SLOW_SERVER_DELAY_MS);
+
+    try {
+      const result = await analyzeImage(fileToSend);
+      if (requestId !== photoRequestIdRef.current) {
+        return;
+      }
+      // Kept in memory only. Never rendered in the chat.
+      setImageResult(result);
+      setPhotoAccepted(true);
+      setPhotoStatus("ready");
+    } catch (error) {
+      if (requestId !== photoRequestIdRef.current) {
+        return;
+      }
+      setPhotoStatus("error");
+      setPhotoError(
+        error?.message || "We couldn't check your photo. Please try again.",
+      );
+    } finally {
+      if (requestId === photoRequestIdRef.current) {
+        clearPhotoSlowTimer();
+        setIsPhotoUploading(false);
+      }
+    }
+  }
+
+  async function handlePhotoSelected(event) {
+    const selected = event.target.files?.[0] ?? null;
+    event.target.value = "";
+    if (!selected) {
+      return;
+    }
+
+    let preparedFile;
+    try {
+      preparedFile = await preparePhotoFile(selected);
+    } catch (error) {
+      photoRequestIdRef.current += 1;
+      revokePhotoUrl();
+      removePhotoTurn();
+      setPhotoFile(null);
+      setImageResult(null);
+      setPhotoAccepted(false);
+      setPhotoStatus("error");
+      setPhotoError(error?.message || "Please choose a JPEG or PNG photo.");
+      return;
+    }
+
+    photoRequestIdRef.current += 1;
+    revokePhotoUrl();
+    const nextUrl = URL.createObjectURL(preparedFile);
+    photoUrlRef.current = nextUrl;
+    setPhotoUrl(nextUrl);
+    setPhotoFile(preparedFile);
+    setImageResult(null);
+    setPhotoAccepted(false);
+    setPhotoStatus("uploading");
+
+    const previousTurnId = photoTurnIdRef.current;
+    const photoTurnId = `photo-${nextIdRef.current++}`;
+    photoTurnIdRef.current = photoTurnId;
+    setTurns((prev) => [
+      ...prev.filter((turn) => turn.id !== previousTurnId),
+      { id: photoTurnId, role: "photo" },
+    ]);
+
+    void uploadPhoto(preparedFile);
+  }
+
+  function handleRetryPhoto() {
+    if (!photoFile || isPhotoUploading) {
+      return;
+    }
+    void uploadPhoto(photoFile);
+  }
+
+  function handleRemovePhoto() {
+    photoRequestIdRef.current += 1;
+    clearPhotoSlowTimer();
+    setIsPhotoUploading(false);
+    revokePhotoUrl();
+    removePhotoTurn();
+    setPhotoFile(null);
+    setImageResult(null);
+    setPhotoAccepted(false);
+    setPhotoError("");
+    setPhotoStatus("none");
+  }
+
+  function handlePhotoImageLoad() {
+    if (isNearBottomRef.current) {
+      scrollToBottom();
+    }
+  }
+
+  function handleSkipPhoto() {
+    setPhotoStatus("skipped");
+    setShowComingSoon(false);
+  }
+
   function handleStartOver() {
     clearSlowTimer();
+    clearPhotoSlowTimer();
+    photoRequestIdRef.current += 1;
     setIsLoading(false);
+    setIsPhotoUploading(false);
+    revokePhotoUrl();
+    removePhotoTurn();
+    setPhotoFile(null);
+    setImageResult(null);
+    setPhotoAccepted(false);
+    setPhotoError("");
+    setPhotoStatus("none");
     setTurns([]);
     setInput("");
     setErrorMessage("");
@@ -405,6 +616,7 @@ function Chat() {
 
   const isSendDisabled =
     isLoading ||
+    isPhotoUploading ||
     input.trim().length === 0 ||
     input.length > MAX_MESSAGE_CHARS;
 
@@ -464,6 +676,63 @@ function Chat() {
             </div>
 
             {turns.map((turn) => {
+              if (turn.role === "photo") {
+                return (
+                  <div key={turn.id}>
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-sm py-sm sm:max-w-[75%]">
+                        <p className="sr-only">You</p>
+                        <img
+                          src={photoUrl}
+                          alt="Photo you added"
+                          width="200"
+                          height="150"
+                          onLoad={handlePhotoImageLoad}
+                          className="block aspect-[4/3] w-[200px] max-w-full rounded-sm border border-hairline bg-canvas object-contain"
+                        />
+                        <p className="mt-xs text-caption text-ink-muted-80">
+                          Photo added
+                        </p>
+                        <div className="mt-xs flex flex-wrap gap-xs">
+                          <button
+                            type="button"
+                            onClick={openPhotoPicker}
+                            disabled={isPhotoUploading}
+                            className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
+                          >
+                            Replace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleRemovePhoto}
+                            disabled={isPhotoUploading}
+                            className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    {photoAccepted && (
+                      <div className="mt-sm flex justify-start">
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
+                        >
+                          <p className="text-caption-strong text-ink-muted-80">
+                            Assistant
+                          </p>
+                          <p className="mt-xxs whitespace-pre-wrap">
+                            {PHOTO_SUCCESS_MESSAGE}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
               if (turn.role === "user") {
                 return (
                   <div key={turn.id} className="flex justify-end">
@@ -524,6 +793,54 @@ function Chat() {
               </div>
             )}
 
+            {isPhotoUploading && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
+              >
+                <p>Checking your photo...</p>
+                {isPhotoSlowServer && (
+                  <p className="mt-xxs text-caption text-ink">
+                    The server may be waking up, this can take up to a minute.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {photoError && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
+              >
+                <div className="flex min-w-0 items-center gap-xs">
+                  <ErrorIcon />
+                  <p className="break-words text-caption text-ink">{photoError}</p>
+                </div>
+                <div className="flex flex-wrap gap-xs">
+                  {photoFile && (
+                    <button
+                      type="button"
+                      onClick={handleRetryPhoto}
+                      disabled={isPhotoUploading}
+                      className="min-h-[44px] shrink-0 rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
+                    >
+                      Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRemovePhoto}
+                    disabled={isPhotoUploading}
+                    className="min-h-[44px] shrink-0 rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )}
+
             {errorMessage && (
               <div
                 role="alert"
@@ -580,6 +897,63 @@ function Chat() {
                 )}
               </section>
             )}
+
+            {showPhotoBanner && (
+              <section
+                aria-label="Add a photo of the spot"
+                className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
+              >
+                <div className="flex items-start gap-xs">
+                  <InfoIcon />
+                  <div className="min-w-0">
+                    <h2 className="text-body-strong text-ink">
+                      Add a photo of the spot
+                    </h2>
+                    <p className="mt-xxs text-caption text-ink-muted-80">
+                      A clear, well-lit, close-up photo helps this tool give a
+                      better result.
+                    </p>
+                    <ul className="mt-xs list-disc space-y-xxs pl-lg text-caption text-ink">
+                      {PHOTO_TIPS.map((tip) => (
+                        <li key={tip}>{tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <div className="mt-sm flex flex-wrap gap-xs">
+                  <button
+                    ref={firstActionRef}
+                    type="button"
+                    onClick={openPhotoPicker}
+                    className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
+                  >
+                    Add photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSkipPhoto}
+                    className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
+                  >
+                    Skip for now
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {isComplete && photoStatus === "skipped" && (
+              <div className="flex justify-start">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
+                >
+                  <p className="text-caption-strong text-ink-muted-80">
+                    Assistant
+                  </p>
+                  <p className="mt-xxs whitespace-pre-wrap">{PHOTO_SKIP_MESSAGE}</p>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -607,7 +981,7 @@ function Chat() {
             </div>
           )}
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-sm">
-            {isComplete && (
+            {canContinue && (
               <>
                 <button
                   ref={firstActionRef}
@@ -625,7 +999,7 @@ function Chat() {
               </>
             )}
             <button
-              ref={isComplete ? undefined : firstActionRef}
+              ref={isIntakeEnded && !showPhotoBanner && !canContinue ? firstActionRef : undefined}
               type="button"
               onClick={handleStartOver}
               className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
@@ -646,18 +1020,38 @@ function Chat() {
             >
               Describe your symptom
             </label>
-            <textarea
-              ref={textareaRef}
-              id="symptom-chat-input"
-              rows={1}
-              maxLength={MAX_MESSAGE_CHARS}
-              value={input}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              disabled={isLoading}
-              placeholder="Type your symptom details here..."
-              className="mt-xs max-h-[150px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
-            />
+            <div className="mt-xs flex items-start gap-xs">
+              <button
+                type="button"
+                aria-label="Add a photo"
+                onClick={openPhotoPicker}
+                disabled={isLoading || isPhotoUploading}
+                className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border border-hairline bg-canvas-parchment text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:text-ink-muted-80"
+              >
+                <PlusIcon />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png"
+                aria-label="Choose a photo"
+                tabIndex={-1}
+                onChange={handlePhotoSelected}
+                className="sr-only"
+              />
+              <textarea
+                ref={textareaRef}
+                id="symptom-chat-input"
+                rows={1}
+                maxLength={MAX_MESSAGE_CHARS}
+                value={input}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                disabled={isLoading || isPhotoUploading}
+                placeholder="Type your symptom details here..."
+                className="max-h-[150px] min-h-[44px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
+              />
+            </div>
             <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
               <span className="text-caption text-ink-muted-80">
                 {input.length} / {MAX_MESSAGE_CHARS}

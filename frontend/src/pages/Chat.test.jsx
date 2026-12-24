@@ -489,7 +489,11 @@ describe("Chat screen", () => {
     expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Add photo" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
@@ -539,8 +543,8 @@ describe("Chat screen", () => {
 
     const log = screen.getByRole("log", { name: "Conversation" });
     expect(log).toContainElement(screen.getByText("What I noted"));
-    expect(log).not.toContainElement(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(log).toContainElement(screen.getByRole("button", { name: "Add photo" }));
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
   });
 
@@ -879,5 +883,473 @@ describe("Chat screen", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Describe your symptom")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
+  });
+});
+
+describe("Chat photo upload", () => {
+  const COMPLETE_RESPONSE = {
+    reply: "Thanks, that is enough for me to summarize.",
+    needs_more_info: false,
+    emergency: false,
+    symptom_summary: {
+      primary_symptoms: ["dark spot"],
+      body_location: "arm",
+      duration: "2 weeks",
+      onset: "gradual",
+      severity: "mild",
+      recent_change: true,
+      bleeding_or_ulceration: false,
+      itching_or_pain: false,
+      red_flags: [],
+      concerns: [],
+    },
+  };
+
+  const IMAGE_SUCCESS = {
+    probabilities: {
+      akiec: 0.01,
+      bcc: 0.02,
+      bkl: 0.03,
+      df: 0.01,
+      mel: 0.55,
+      nv: 0.34,
+      vasc: 0.04,
+    },
+    top_class: "mel",
+  };
+
+  let createObjectURL;
+  let revokeObjectURL;
+
+  function makePhoto(type = "image/png", size = 2048, name = "spot.png") {
+    const file = new File(["x".repeat(Math.min(size, 1024))], name, { type });
+    if (size > 1024) {
+      Object.defineProperty(file, "size", { value: size });
+    }
+    return file;
+  }
+
+  function mockCanvas({ width = 4000, height = 3000 } = {}) {
+    const drawImage = vi.fn();
+    const toBlob = vi.fn((callback, type, quality) => {
+      expect(quality).toBe(0.92);
+      expect(type).toBe("image/jpeg");
+      callback(new Blob(["downscaled"], { type: "image/jpeg" }));
+    });
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({ drawImage })),
+      toBlob,
+    };
+    const originalCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag) =>
+      tag === "canvas" ? canvas : originalCreateElement(tag),
+    );
+    vi.stubGlobal(
+      "Image",
+      class FakeImage {
+        naturalWidth = width;
+        naturalHeight = height;
+        onload = null;
+        onerror = null;
+        set src(_value) {
+          queueMicrotask(() => this.onload?.());
+        }
+      },
+    );
+    return { canvas, drawImage, toBlob };
+  }
+
+  async function completeIntake(response = COMPLETE_RESPONSE) {
+    fetch.mockResolvedValueOnce(mockJsonResponse(response));
+    fireEvent.change(screen.getByLabelText("Describe your symptom"), {
+      target: { value: "A dark spot on my arm." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
+    });
+  }
+
+  function chooseFile(file, input) {
+    const fileInput = input || screen.getByLabelText("Choose a photo");
+    fireEvent.change(fileInput, { target: { files: [file] } });
+  }
+
+  beforeEach(() => {
+    let counter = 0;
+    createObjectURL = vi.fn(() => `blob:photo-${++counter}`);
+    revokeObjectURL = vi.fn();
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal(
+      "URL",
+      class FakeURL extends URL {
+        static createObjectURL = createObjectURL;
+        static revokeObjectURL = revokeObjectURL;
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders a 44x44 plus button with aria-label 'Add a photo' that opens the file picker", () => {
+    render(<Chat />);
+
+    const plusButton = screen.getByRole("button", { name: "Add a photo" });
+    expect(plusButton).toHaveClass("h-[44px]", "w-[44px]", "rounded-full");
+    expect(plusButton).toHaveClass("focus-visible:outline-primary-focus");
+    expect(plusButton.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+
+    const input = screen.getByLabelText("Choose a photo");
+    expect(input).toHaveAttribute("type", "file");
+    expect(input).toHaveAttribute("accept", "image/jpeg,image/png");
+    expect(input).not.toHaveAttribute("capture");
+    const clickSpy = vi.spyOn(input, "click");
+    fireEvent.click(plusButton);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("uploads a PNG to /image-screen, shows thumbnail and neutral success without any result data", async () => {
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    render(<Chat />);
+
+    const file = makePhoto("image/png", 2048, "private-lesion.png");
+    chooseFile(file);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    const thumbnail = screen.getByAltText("Photo you added");
+    expect(thumbnail).toHaveAttribute("src", "blob:photo-1");
+    expect(thumbnail).toHaveClass("w-[200px]", "object-contain", "aspect-[4/3]");
+    expect(screen.getByText("Photo added")).toBeInTheDocument();
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toBe("http://localhost:8000/image-screen");
+    expect(options.method).toBe("POST");
+    expect(options.body).toBeInstanceOf(FormData);
+    expect(options.body.get("file")).toBe(file);
+
+    expect(screen.queryByText(/top_class|probabilities|\b0\.55\b|\bmel\b/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Screening aid only, not a medical diagnosis."),
+    ).toBeInTheDocument();
+  });
+
+  it("rejects GIF and PDF without a network call", async () => {
+    render(<Chat />);
+
+    for (const [type, name] of [
+      ["image/gif", "animated.gif"],
+      ["application/pdf", "notes.pdf"],
+    ]) {
+      chooseFile(makePhoto(type, 1024, name));
+      await waitFor(() => {
+        expect(
+          screen.getByText("Please choose a JPEG or PNG photo."),
+        ).toBeInTheDocument();
+      });
+    }
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByAltText("Photo you added")).not.toBeInTheDocument();
+  });
+
+  it("rejects empty files without a network call", async () => {
+    render(<Chat />);
+    chooseFile(new File([], "empty.png", { type: "image/png" }));
+
+    expect(
+      await screen.findByText("That photo appears to be empty. Please choose another."),
+    ).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("downscales an oversized file via canvas and sends the untouched original when under 5 MB", async () => {
+    const { canvas, drawImage } = mockCanvas();
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    render(<Chat />);
+
+    const smallFile = makePhoto("image/jpeg", 4096, "small.jpg");
+    chooseFile(smallFile);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0][1].body.get("file")).toBe(smallFile);
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    const oversized = makePhoto("image/png", 5 * 1024 * 1024 + 1, "huge.png");
+    chooseFile(oversized);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    expect(canvas.width).toBe(1600);
+    expect(canvas.height).toBe(1200);
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 1600, 1200);
+    const downscaled = fetch.mock.calls[1][1].body.get("file");
+    expect(downscaled).not.toBe(oversized);
+    expect(downscaled.type).toBe("image/jpeg");
+    expect(screen.getAllByAltText("Photo you added")).toHaveLength(1);
+  });
+
+  it("shows a friendly upload error, Retry re-sends the same file without duplicating the thumbnail, and Remove revokes the URL", async () => {
+    fetch
+      .mockResolvedValueOnce(
+        mockJsonResponse(
+          {
+            success: false,
+            error: {
+              code: "LLM_PROVIDER_ERROR",
+              message: "The screening service is temporarily unavailable. Please try again shortly.",
+            },
+          },
+          { ok: false, status: 502 },
+        ),
+      )
+      .mockResolvedValueOnce(mockJsonResponse(IMAGE_SUCCESS));
+
+    render(<Chat />);
+    const file = makePhoto("image/jpeg", 2048, "spot.jpg");
+    chooseFile(file);
+
+    const errorText =
+      "The screening service may be waking up or is temporarily unavailable. Please try again shortly.";
+    expect(await screen.findByText(errorText)).toBeInTheDocument();
+    expect(screen.getByAltText("Photo you added")).toHaveAttribute("src", "blob:photo-1");
+    expect(screen.queryByText(/top_class|probabilities/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][1].body.get("file")).toBe(file);
+    expect(screen.getAllByAltText("Photo you added")).toHaveLength(1);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(screen.queryByAltText("Photo you added")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+      ),
+    ).not.toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:photo-1");
+  });
+
+  it("shows the neutral photo banner last after intake completes, and skips correctly", async () => {
+    render(<Chat />);
+    await completeIntake();
+
+    const banner = screen.getByRole("region", { name: "Add a photo of the spot" });
+    const log = screen.getByRole("log", { name: "Conversation" });
+    const logChildren = Array.from(log.firstElementChild.children);
+    expect(logChildren[logChildren.length - 1]).toBe(banner);
+    expect(logChildren[logChildren.length - 2]).toBe(
+      screen.getByRole("region", { name: "What I noted" }),
+    );
+    expect(banner).toHaveClass("bg-canvas-parchment", "border-hairline");
+    expect(banner).not.toHaveClass("bg-surface-tile-1", "border-primary-on-dark");
+    expect(banner.querySelector("svg")).toBeInTheDocument();
+    expect(banner).toHaveTextContent("A clear, well-lit, close-up photo helps this tool give a better result.");
+    for (const tip of [
+      "Good light",
+      "In focus",
+      "Spot fills most of the frame",
+      "No filters",
+    ]) {
+      expect(banner).toHaveTextContent(tip);
+    }
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a photo" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(screen.queryByRole("region", { name: "Add a photo of the spot" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "No problem. The result will be based on your symptoms only and may be less reliable.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
+  });
+
+  it("never shows the banner if a photo was added earlier with the plus button", async () => {
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    render(<Chat />);
+
+    chooseFile(makePhoto("image/jpeg", 2048, "early.jpg"));
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+    await completeIntake();
+
+    expect(screen.queryByRole("region", { name: "Add a photo of the spot" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a photo" })).not.toBeInTheDocument();
+  });
+
+  it("hides the plus button after intake completes and during an emergency", async () => {
+    render(<Chat />);
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeInTheDocument();
+
+    await completeIntake();
+    expect(screen.queryByRole("button", { name: "Add a photo" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeInTheDocument();
+
+    fetch.mockResolvedValueOnce(
+      mockJsonResponse({
+        reply: "Please contact emergency services immediately.",
+        needs_more_info: false,
+        emergency: true,
+        symptom_summary: null,
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Describe your symptom"), {
+      target: { value: "I have chest pain" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(screen.getByText("Please get medical help now")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Add a photo" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add a photo of the spot" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeInTheDocument();
+  });
+
+  it("disables the plus button while any request is pending", async () => {
+    let resolveFetch;
+    fetch.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+    render(<Chat />);
+
+    fireEvent.change(screen.getByLabelText("Describe your symptom"), {
+      target: { value: "Dark spot" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeDisabled();
+
+    await act(async () => {
+      resolveFetch(mockJsonResponse({ reply: "How long?", needs_more_info: true, emergency: false }));
+    });
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeEnabled();
+
+    let resolveImage;
+    fetch.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveImage = resolve;
+      }),
+    );
+    await act(async () => {
+      chooseFile(makePhoto());
+    });
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeDisabled();
+    expect(screen.getByText("Checking your photo...")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveImage(mockJsonResponse(IMAGE_SUCCESS));
+    });
+    expect(
+      screen.getByText(
+        "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the slow-server note after 5 seconds while checking a photo", async () => {
+    vi.useFakeTimers();
+    let resolveImage;
+    fetch.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveImage = resolve;
+      }),
+    );
+    render(<Chat />);
+    await act(async () => {
+      chooseFile(makePhoto());
+    });
+
+    expect(
+      screen.queryByText("The server may be waking up, this can take up to a minute."),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(
+      screen.getByText("The server may be waking up, this can take up to a minute."),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveImage(mockJsonResponse(IMAGE_SUCCESS));
+    });
+    expect(
+      screen.queryByText("The server may be waking up, this can take up to a minute."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Start over resets photoStatus and imageResult and revokes the object URL", async () => {
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    render(<Chat />);
+    chooseFile(makePhoto());
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+    await completeIntake();
+
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+
+    expect(screen.queryByAltText("Photo you added")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add a photo of the spot" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a photo" })).toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:photo-1");
+    expect(
+      screen.getByText("Screening aid only, not a medical diagnosis."),
+    ).toBeInTheDocument();
+  });
+
+  it("revokes the object URL on unmount and auto-scrolls when the thumbnail loads", async () => {
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    const { unmount } = render(<Chat />);
+    chooseFile(makePhoto());
+    await waitFor(() => expect(screen.getByAltText("Photo you added")).toBeInTheDocument());
+
+    const log = screen.getByRole("log", { name: "Conversation" });
+    const scrollTo = vi.fn();
+    log.scrollTo = scrollTo;
+    Object.defineProperty(log, "scrollHeight", { value: 900, configurable: true });
+    fireEvent.load(screen.getByAltText("Photo you added"));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 900, behavior: "smooth" });
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:photo-1");
   });
 });

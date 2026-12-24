@@ -61,12 +61,16 @@ scattered literals.
 ## Directory layout (keep to this)
  
 ```
-/frontend        React app
-/backend         FastAPI orchestrator
-/backend/routes  /chat, /image-screen, /assess endpoints
-/prompts         versioned LLM prompts (e.g. symptom_parser.md)
-/tests           integration tests spanning frontend/backend if needed
-CHANGELOG.md     fusion logic / risk threshold / risk-copy changes
+/frontend             React app
+/backend              FastAPI orchestrator
+/backend/routes       route definitions only
+/backend/controllers  request/response handling
+/backend/services     business logic: LLM providers (OpenRouter, Grok),
+                      model-service client, risk engine
+backend\core\exceptions.py     centralized error handler (all errors go through it)No repository layer and no database.
+/prompts              versioned LLM prompts (e.g. symptom_parser.md)
+/tests                integration tests spanning frontend/backend if needed
+CHANGELOG.md          fusion logic / risk threshold / risk-copy changes
 ```
  
 ## Setup / common commands
@@ -133,6 +137,7 @@ locally and in Render's dashboard. Never commit `.env`.
 - React: functional components + hooks only.
 - Commit messages: short imperative summary; body explains *why*, especially
   for anything touching risk language or data handling.
+- Raise typed errors from services and let the centralized handler format responses. Never return raw upstream errors.
 ## Testing expectations
  
 - Every new endpoint needs at least one unit test and one integration test

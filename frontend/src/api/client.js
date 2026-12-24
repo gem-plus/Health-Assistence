@@ -1,5 +1,6 @@
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const CHAT_TIMEOUT_MS = 90_000;
+const IMAGE_TIMEOUT_MS = 90_000;
 
 export class ApiError extends Error {
   constructor(message, { status = null, code = "UNKNOWN_ERROR", details = null } = {}) {
@@ -101,6 +102,104 @@ export async function sendChat(messages) {
     throw new ApiError(
       "Received an unexpected response from the screening service. Please try again.",
       { status: response.status, code: "INVALID_RESPONSE" },
+    );
+  }
+}
+
+// Friendly, non-technical messages for image-screening failures.
+// Matches the centralized backend envelope in backend/core/exceptions.py.
+function mapImageError(error) {
+  const status = error?.status ?? null;
+  const code = error?.code ?? "UNKNOWN_ERROR";
+  const details = error?.details ?? null;
+
+  if (code === "TIMEOUT" || status === 504) {
+    return new ApiError(
+      "The photo check timed out while waiting for the server. Please try again.",
+      { status, code, details },
+    );
+  }
+  if (code === "NETWORK_ERROR") {
+    return new ApiError(
+      "Unable to reach the screening service. Please check your connection and try again.",
+      { status, code, details },
+    );
+  }
+  if (status === 413) {
+    return new ApiError("That photo is too large. Please use a smaller one.", {
+      status,
+      code,
+      details,
+    });
+  }
+  if (status === 415 || code === "UNSUPPORTED_MEDIA_TYPE") {
+    return new ApiError("Please choose a JPEG or PNG photo.", {
+      status,
+      code,
+      details,
+    });
+  }
+  if (status === 422 || code === "VALIDATION_ERROR") {
+    return new ApiError(
+      "That photo could not be read. Please choose a different JPEG or PNG photo.",
+      { status, code, details },
+    );
+  }
+  if (status >= 400 && status < 500) {
+    return new ApiError("That photo could not be uploaded. Please try again.", {
+      status,
+      code,
+      details,
+    });
+  }
+  if (status === 502 || status === 503 || (status >= 500 && status < 600)) {
+    return new ApiError(
+      "The screening service may be waking up or is temporarily unavailable. Please try again shortly.",
+      { status, code, details },
+    );
+  }
+  return new ApiError("We couldn't check your photo. Please try again.", {
+    status,
+    code,
+    details,
+  });
+}
+
+/**
+ * Send a single JPEG/PNG photo to POST /image-screen as multipart field "file".
+ * Never logs image bytes, filenames, or symptom data.
+ */
+export async function analyzeImage(file) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS);
+  const formData = new FormData();
+  formData.append("file", file);
+
+  let response;
+  try {
+    response = await fetch(`${getApiBaseUrl()}/image-screen`, {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw mapImageError(new ApiError("", { code: "TIMEOUT" }));
+    }
+    throw mapImageError(new ApiError("", { code: "NETWORK_ERROR" }));
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    throw mapImageError(await apiErrorFromResponse(response));
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    throw mapImageError(
+      new ApiError("", { status: response.status, code: "INVALID_RESPONSE" }),
     );
   }
 }
