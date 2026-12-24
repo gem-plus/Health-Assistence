@@ -1187,6 +1187,36 @@ describe("Chat photo upload", () => {
     expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
   });
 
+  it("opens the image picker from the banner's Add photo button after intake completes", async () => {
+    fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
+    render(<Chat />);
+    await completeIntake();
+
+    const fileInput = screen.getByLabelText("Choose a photo");
+    const clickSpy = vi.spyOn(fileInput, "click");
+    fireEvent.click(screen.getByRole("button", { name: "Add photo" }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(fileInput).toHaveAttribute("accept", "image/jpeg,image/png");
+
+    const file = makePhoto("image/jpeg", 2048, "banner-photo.jpg");
+    chooseFile(file, fileInput);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe("http://localhost:8000/image-screen");
+    expect(fetch.mock.calls[1][1].body.get("file")).toBe(file);
+    expect(screen.getByAltText("Photo you added")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add a photo of the spot" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(screen.queryByText(/top_class|probabilities/i)).not.toBeInTheDocument();
+  });
+
   it("never shows the banner if a photo was added earlier with the plus button", async () => {
     fetch.mockResolvedValue(mockJsonResponse(IMAGE_SUCCESS));
     render(<Chat />);

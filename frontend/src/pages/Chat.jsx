@@ -970,6 +970,16 @@ function Chat() {
         )}
       </main>
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png"
+        aria-label="Choose a photo"
+        tabIndex={-1}
+        onChange={handlePhotoSelected}
+        className="sr-only"
+      />
+
       {isIntakeEnded ? (
         <div className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg">
           {isComplete && hasMissingFields && (
@@ -1030,15 +1040,6 @@ function Chat() {
               >
                 <PlusIcon />
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png"
-                aria-label="Choose a photo"
-                tabIndex={-1}
-                onChange={handlePhotoSelected}
-                className="sr-only"
-              />
               <textarea
                 ref={textareaRef}
                 id="symptom-chat-input"
