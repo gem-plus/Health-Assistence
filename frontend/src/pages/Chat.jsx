@@ -250,6 +250,28 @@ function Chat() {
     : false;
 
   useEffect(() => {
+    const viewport =
+      typeof window !== "undefined" ? window.visualViewport : null;
+    if (!viewport) {
+      return undefined;
+    }
+
+    const updateAppHeight = () => {
+      document.documentElement.style.setProperty(
+        "--app-height",
+        `${Math.round(viewport.height)}px`,
+      );
+    };
+
+    updateAppHeight();
+    viewport.addEventListener("resize", updateAppHeight);
+    return () => {
+      viewport.removeEventListener("resize", updateAppHeight);
+      document.documentElement.style.removeProperty("--app-height");
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (slowTimerRef.current !== null) {
         clearTimeout(slowTimerRef.current);
@@ -621,12 +643,12 @@ function Chat() {
     input.length > MAX_MESSAGE_CHARS;
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
+    <div className="app-shell flex min-h-0 flex-col overflow-hidden bg-canvas text-ink">
       {/* Persistent, non-dismissible, non-animated screening disclaimer */}
       <div className="shrink-0">
         <aside
           aria-label="Screening aid disclaimer"
-          className="border-b border-hairline bg-canvas-parchment px-md py-sm sm:px-lg"
+          className="border-b border-hairline bg-canvas-parchment px-md py-xs sm:px-lg sm:py-sm"
         >
           <div className="mx-auto flex w-full max-w-3xl items-center gap-sm">
             <InfoIcon />
@@ -636,7 +658,7 @@ function Chat() {
           </div>
         </aside>
 
-        <header className="border-b border-hairline bg-canvas px-md py-sm sm:px-lg sm:py-md">
+        <header className="border-b border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-md">
           <div className="mx-auto flex w-full max-w-3xl items-center gap-sm">
             <img
               src="/logos/logo-transparent.avif"
@@ -664,9 +686,9 @@ function Chat() {
           aria-label="Conversation"
           tabIndex={0}
           onScroll={handleScroll}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-focus"
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-focus"
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-md px-md py-lg sm:px-lg">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-md px-md py-md sm:px-lg sm:py-lg">
             {/* Local greeting (never sent to /chat) */}
             <div className="flex justify-start">
               <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
@@ -688,7 +710,7 @@ function Chat() {
                           width="200"
                           height="150"
                           onLoad={handlePhotoImageLoad}
-                          className="block aspect-[4/3] w-[200px] max-w-full rounded-sm border border-hairline bg-canvas object-contain"
+                          className="block aspect-[4/3] h-auto w-[200px] max-w-full rounded-sm border border-hairline bg-canvas object-contain"
                         />
                         <p className="mt-xs text-caption text-ink-muted-80">
                           Photo added
@@ -981,7 +1003,7 @@ function Chat() {
       />
 
       {isIntakeEnded ? (
-        <div className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg">
+        <div className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm">
           {isComplete && hasMissingFields && (
             <div className="mx-auto mb-xs flex w-full max-w-3xl items-center gap-xs">
               <InfoIcon />
@@ -1021,7 +1043,7 @@ function Chat() {
       ) : (
         <form
           onSubmit={handleFormSubmit}
-          className="shrink-0 border-t border-hairline bg-canvas px-md py-sm sm:px-lg"
+          className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm"
         >
           <div className="mx-auto w-full max-w-3xl">
             <label
@@ -1050,7 +1072,7 @@ function Chat() {
                 onKeyDown={handleKeyDown}
                 disabled={isLoading || isPhotoUploading}
                 placeholder="Type your symptom details here..."
-                className="max-h-[150px] min-h-[44px] w-full resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
+                className="max-h-[150px] min-h-[44px] min-w-0 flex-1 resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
               />
             </div>
             <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">

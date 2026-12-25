@@ -4,6 +4,8 @@
 
 @layer base {
   html {
+    height: 100%;
+    overflow: hidden;
     background-color: #ffffff;
     color: #1d1d1f;
     -webkit-font-smoothing: antialiased;
@@ -11,7 +13,9 @@
   }
 
   body {
+    height: 100%;
     margin: 0;
+    overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
     font-size: 17px;
     line-height: 1.47;
@@ -20,10 +24,22 @@
     color: #1d1d1f;
   }
 
+  #root {
+    height: 100%;
+  }
+
   :focus-visible {
     outline: 2px solid #0071e3;
     outline-offset: 2px;
   }
+}
+
+/* Fit the visible phone viewport (browser chrome / keyboard included).
+   --app-height is kept in sync with window.visualViewport in Chat.jsx. */
+.app-shell {
+  height: 100vh;
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
 }
 
 .frosted-nav {

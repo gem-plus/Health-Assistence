@@ -504,10 +504,35 @@ describe("Chat screen", () => {
     const wrapper = container.firstChild;
     const log = screen.getByRole("log", { name: "Conversation" });
 
-    expect(wrapper).toHaveClass("h-dvh", "overflow-hidden");
+    expect(wrapper).toHaveClass("app-shell", "overflow-hidden");
     expect(log).toHaveClass("flex-1", "min-h-0", "overflow-y-auto", "overscroll-contain");
     expect(log).toHaveAttribute("aria-live", "polite");
     expect(log).toHaveAttribute("tabindex", "0");
+  });
+
+  it("tracks visualViewport height so the composer stays inside the visible phone viewport", () => {
+    const listeners = {};
+    vi.stubGlobal("visualViewport", {
+      height: 640,
+      addEventListener: (event, handler) => {
+        listeners[event] = handler;
+      },
+      removeEventListener: (event) => {
+        delete listeners[event];
+      },
+    });
+
+    const { unmount } = render(<Chat />);
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("640px");
+
+    visualViewport.height = 520;
+    act(() => {
+      listeners.resize();
+    });
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("520px");
+
+    unmount();
+    expect(document.documentElement.style.getPropertyValue("--app-height")).toBe("");
   });
 
   it("places the What I noted card inside the message log and actions below", async () => {
