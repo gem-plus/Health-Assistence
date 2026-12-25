@@ -1,6 +1,7 @@
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const CHAT_TIMEOUT_MS = 90_000;
 const IMAGE_TIMEOUT_MS = 90_000;
+const ASSESS_TIMEOUT_MS = 90_000;
 
 export class ApiError extends Error {
   constructor(message, { status = null, code = "UNKNOWN_ERROR", details = null } = {}) {
@@ -199,6 +200,95 @@ export async function analyzeImage(file) {
     return await response.json();
   } catch {
     throw mapImageError(
+      new ApiError("", { status: response.status, code: "INVALID_RESPONSE" }),
+    );
+  }
+}
+
+// Friendly, non-technical messages for assessment failures.
+// Matches the centralized backend envelope in backend/core/exceptions.py.
+function mapAssessError(error) {
+  const status = error?.status ?? null;
+  const code = error?.code ?? "UNKNOWN_ERROR";
+  const details = error?.details ?? null;
+
+  if (code === "TIMEOUT" || status === 504) {
+    return new ApiError(
+      "Preparing your result timed out while waiting for the server. Please try again.",
+      { status, code, details },
+    );
+  }
+  if (code === "NETWORK_ERROR") {
+    return new ApiError(
+      "Unable to reach the screening service. Please check your connection and try again.",
+      { status, code, details },
+    );
+  }
+  if (status === 422 || code === "VALIDATION_ERROR") {
+    return new ApiError(
+      "Your result could not be prepared from the current information. Please try again.",
+      { status, code, details },
+    );
+  }
+  if (status >= 400 && status < 500) {
+    return new ApiError("Your result could not be prepared. Please try again.", {
+      status,
+      code,
+      details,
+    });
+  }
+  if (status === 502 || status === 503 || (status >= 500 && status < 600)) {
+    return new ApiError(
+      "The screening service may be waking up or is temporarily unavailable. Please try again shortly.",
+      { status, code, details },
+    );
+  }
+  return new ApiError("We couldn't prepare your result. Please try again.", {
+    status,
+    code,
+    details,
+  });
+}
+
+/**
+ * Request a screening risk assessment from POST /assess.
+ * Sends only image probabilities and the symptom summary as received from /chat.
+ * Never logs request or response bodies.
+ */
+export async function assess({ imageProbabilities = null, symptomSummary = null } = {}) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), ASSESS_TIMEOUT_MS);
+
+  let response;
+  try {
+    response = await fetch(`${getApiBaseUrl()}/assess`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        image_probabilities: imageProbabilities ?? null,
+        symptom_summary: symptomSummary ?? null,
+      }),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw mapAssessError(new ApiError("", { code: "TIMEOUT" }));
+    }
+    throw mapAssessError(new ApiError("", { code: "NETWORK_ERROR" }));
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    throw mapAssessError(await apiErrorFromResponse(response));
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    throw mapAssessError(
       new ApiError("", { status: response.status, code: "INVALID_RESPONSE" }),
     );
   }

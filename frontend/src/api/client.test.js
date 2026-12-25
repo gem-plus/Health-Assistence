@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, analyzeImage, sendChat } from "./client";
+import { ApiError, analyzeImage, assess, sendChat } from "./client";
 
 function mockResponse(body, { ok = true, status = 200 } = {}) {
   return {
@@ -236,5 +236,171 @@ describe("analyzeImage", () => {
       message: "Unable to reach the screening service. Please check your connection and try again.",
     });
     expect(networkError.message).not.toContain("my-private-photo.png");
+  });
+});
+
+describe("assess", () => {
+  const PROBABILITIES = {
+    akiec: 0.01,
+    bcc: 0.02,
+    bkl: 0.03,
+    df: 0.01,
+    mel: 0.1,
+    nv: 0.8,
+    vasc: 0.03,
+  };
+  const SYMPTOM_SUMMARY = {
+    primary_symptoms: ["dark spot"],
+    body_location: "arm",
+    duration: "2 weeks",
+    onset: "gradual",
+    severity: "mild",
+    recent_change: true,
+    bleeding_or_ulceration: false,
+    itching_or_pain: false,
+    red_flags: [],
+    concerns: ["appearance"],
+    missing_fields: ["duration"],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("posts image_probabilities and the exact symptom_summary (including concerns and missing_fields) to /assess", async () => {
+    const success = {
+      risk_level: "moderate",
+      recommendation: "Book an appointment with a doctor or dermatologist soon.",
+      reasons: ["Reported symptoms include recent changes to the spot or lesion."],
+      image_findings: {
+        probabilities: PROBABILITIES,
+        top_class: "nv",
+        flagged_classes: [],
+        uncertain: false,
+      },
+      inputs_used: { image: true, symptoms: true },
+      disclaimer: "This tool is a screening aid, not a medical diagnosis.",
+      thresholds_version: "v1-tuned-val",
+    };
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(success));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      assess({ imageProbabilities: PROBABILITIES, symptomSummary: SYMPTOM_SUMMARY }),
+    ).resolves.toEqual(success);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://localhost:8000/assess");
+    expect(options.method).toBe("POST");
+    expect(options.headers).toEqual({ "Content-Type": "application/json" });
+    expect(JSON.parse(options.body)).toEqual({
+      image_probabilities: PROBABILITIES,
+      symptom_summary: SYMPTOM_SUMMARY,
+    });
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("sends null image_probabilities when the photo was skipped", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse({ risk_level: "low" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await assess({ imageProbabilities: null, symptomSummary: SYMPTOM_SUMMARY });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      image_probabilities: null,
+      symptom_summary: SYMPTOM_SUMMARY,
+    });
+  });
+
+  it("uses the centralized error envelope without echoing raw upstream text", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse(
+          {
+            success: false,
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Please check the submitted information.",
+              details: { fields: [{ field: "symptom_summary", issue: "Must be an object." }] },
+            },
+          },
+          { ok: false, status: 422 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(
+          {
+            success: false,
+            error: {
+              code: "LLM_PROVIDER_ERROR",
+              message: "The screening service is temporarily unavailable. Please try again shortly.",
+            },
+          },
+          { ok: false, status: 502 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ detail: "raw upstream stack trace" }, { ok: false, status: 503 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(assess({ symptomSummary: SYMPTOM_SUMMARY })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 422,
+      code: "VALIDATION_ERROR",
+      message: "Your result could not be prepared from the current information. Please try again.",
+    });
+    await expect(assess({ symptomSummary: SYMPTOM_SUMMARY })).rejects.toMatchObject({
+      status: 502,
+      message:
+        "The screening service may be waking up or is temporarily unavailable. Please try again shortly.",
+    });
+    const unavailable = await assess({ symptomSummary: SYMPTOM_SUMMARY }).catch((error) => error);
+    expect(unavailable).toBeInstanceOf(ApiError);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.message).not.toContain("raw upstream stack trace");
+  });
+
+  it("maps the 90-second abort, network failure, and invalid JSON to friendly errors", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementationOnce((_url, options) => {
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener("abort", () => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const timeoutPromise = assess({ symptomSummary: SYMPTOM_SUMMARY }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await timeoutPromise).toMatchObject({
+      name: "ApiError",
+      code: "TIMEOUT",
+      message: "Preparing your result timed out while waiting for the server. Please try again.",
+    });
+
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(assess({ symptomSummary: SYMPTOM_SUMMARY })).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+      message: "Unable to reach the screening service. Please check your connection and try again.",
+    });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.reject(new SyntaxError("Unexpected token")),
+    });
+    await expect(assess({ symptomSummary: SYMPTOM_SUMMARY })).rejects.toMatchObject({
+      code: "INVALID_RESPONSE",
+      message: "We couldn't prepare your result. Please try again.",
+    });
   });
 });

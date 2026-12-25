@@ -454,27 +454,43 @@ describe("Chat screen", () => {
     expect(screen.getByText("2000 / 2000")).toBeInTheDocument();
   });
 
-  it("shows completion state and coming-soon message when needs_more_info is false", async () => {
-    fetch.mockReturnValueOnce(
-      mockJsonResponse({
-        reply: "I have recorded your symptom details.",
-        needs_more_info: false,
-        emergency: false,
-        emergency_categories: [],
-        symptom_summary: {
-          primary_symptoms: ["itchy spot"],
-          body_location: "back",
-          duration: "1 month",
-          onset: "gradual",
-          severity: "mild",
-          recent_change: false,
-          bleeding_or_ulceration: false,
-          itching_or_pain: true,
-          red_flags: [],
-          concerns: ["itching"],
-        },
-      }),
-    );
+  it("calls /assess and renders the result screen when Continue is clicked after skipping the photo", async () => {
+    fetch.mockRejectedValue(new Error("mock not configured"));
+    const summary = {
+      primary_symptoms: ["itchy spot"],
+      body_location: "back",
+      duration: "1 month",
+      onset: "gradual",
+      severity: "mild",
+      recent_change: false,
+      bleeding_or_ulceration: false,
+      itching_or_pain: true,
+      red_flags: [],
+      concerns: ["itching"],
+      missing_fields: [],
+    };
+    fetch
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          reply: "I have recorded your symptom details.",
+          needs_more_info: false,
+          emergency: false,
+          emergency_categories: [],
+          symptom_summary: summary,
+        }),
+      )
+      .mockReturnValueOnce(
+        mockJsonResponse({
+          risk_level: "moderate",
+          recommendation: "Book an appointment with a doctor or dermatologist soon.",
+          reasons: ["Reported symptoms include itching or pain."],
+          image_findings: null,
+          inputs_used: { image: false, symptoms: true },
+          disclaimer:
+            "This tool is a screening aid, not a medical diagnosis. It cannot confirm or rule out any condition. Always consult a qualified healthcare professional.",
+          thresholds_version: "v1-tuned-val",
+        }),
+      );
 
     render(<Chat />);
 
@@ -496,7 +512,19 @@ describe("Chat screen", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
+    expect(screen.getByText("Preparing your result...")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Moderate concern" })).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Next step coming soon")).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [url, options] = fetch.mock.calls[1];
+    expect(url).toBe("http://localhost:8000/assess");
+    expect(JSON.parse(options.body)).toEqual({
+      image_probabilities: null,
+      symptom_summary: summary,
+    });
   });
 
   it("uses a viewport-locked outer wrapper and scrollable conversation log", () => {
@@ -1208,8 +1236,22 @@ describe("Chat photo upload", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    fetch.mockResolvedValueOnce(
+      mockJsonResponse({
+        risk_level: "low",
+        recommendation: "No strong warning signs were detected.",
+        reasons: [],
+        image_findings: null,
+        inputs_used: { image: false, symptoms: true },
+        disclaimer: "This tool is a screening aid, not a medical diagnosis.",
+        thresholds_version: "v1-tuned-val",
+      }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByText("Next step coming soon")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Low concern" })).toBeInTheDocument();
+    });
+    expect(screen.getByText("Your symptoms only. Adding a clear photo can give a better result.")).toBeInTheDocument();
   });
 
   it("opens the image picker from the banner's Add photo button after intake completes", async () => {
@@ -1406,5 +1448,377 @@ describe("Chat photo upload", () => {
 
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:photo-1");
+  });
+});
+
+describe("Results screen integration", () => {
+  const COMPLETE_RESPONSE = {
+    reply: "Thanks, that is enough for me to summarize.",
+    needs_more_info: false,
+    emergency: false,
+    symptom_summary: {
+      primary_symptoms: ["dark spot"],
+      body_location: "arm",
+      duration: "2 weeks",
+      onset: "gradual",
+      severity: "mild",
+      recent_change: true,
+      bleeding_or_ulceration: false,
+      itching_or_pain: false,
+      red_flags: [],
+      concerns: ["color"],
+      missing_fields: [],
+    },
+  };
+  const SUMMARY = COMPLETE_RESPONSE.symptom_summary;
+  const PHOTO_PROBABILITIES = {
+    akiec: 0.01,
+    bcc: 0.02,
+    bkl: 0.03,
+    df: 0.01,
+    mel: 0.55,
+    nv: 0.34,
+    vasc: 0.04,
+  };
+  const NEW_PROBABILITIES = {
+    akiec: 0.01,
+    bcc: 0.01,
+    bkl: 0.01,
+    df: 0.01,
+    mel: 0.01,
+    nv: 0.94,
+    vasc: 0.01,
+  };
+  const DISCLAIMER =
+    "This tool is a screening aid, not a medical diagnosis. It cannot confirm or rule out any condition. Always consult a qualified healthcare professional.";
+
+  function makeAssessResponse(overrides = {}) {
+    return {
+      risk_level: "high",
+      recommendation: "Arrange to see a doctor or dermatologist as soon as possible.",
+      reasons: ["The image analysis gave a higher-than-usual score (0.55) to a pattern associated with melanoma."],
+      image_findings: {
+        probabilities: PHOTO_PROBABILITIES,
+        top_class: "TOP_CLASS_SENTINEL",
+        flagged_classes: ["FLAGGED_SENTINEL"],
+        uncertain: false,
+      },
+      inputs_used: { image: true, symptoms: true },
+      disclaimer: DISCLAIMER,
+      thresholds_version: "THRESHOLDS_SENTINEL",
+      ...overrides,
+    };
+  }
+
+  let createObjectURL;
+  let revokeObjectURL;
+  let responseQueues;
+
+  function queueResponse(kind, value) {
+    responseQueues[kind].push(
+      typeof value === "function" ? value : () => Promise.resolve(value),
+    );
+  }
+
+  function makePhoto() {
+    return new File(["photo-bytes"], "private-spot.png", { type: "image/png" });
+  }
+
+  function chooseFile(file) {
+    fireEvent.change(screen.getByLabelText("Choose a photo"), {
+      target: { files: [file] },
+    });
+  }
+
+  async function sendSymptom() {
+    fireEvent.change(screen.getByLabelText("Describe your symptom"), {
+      target: { value: "A changing dark spot on my arm." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  }
+
+  async function completeIntake() {
+    queueResponse("chat", mockJsonResponse(COMPLETE_RESPONSE));
+    await sendSymptom();
+    await waitFor(() => {
+      expect(screen.getByText("What I noted")).toBeInTheDocument();
+    });
+  }
+
+  beforeEach(() => {
+    let counter = 0;
+    createObjectURL = vi.fn(() => `blob:photo-${++counter}`);
+    revokeObjectURL = vi.fn();
+    responseQueues = { chat: [], image: [], assess: [] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url) => {
+        const kind = String(url).includes("/image-screen")
+          ? "image"
+          : String(url).includes("/assess")
+            ? "assess"
+            : "chat";
+        const next = responseQueues[kind].shift();
+        return next
+          ? next()
+          : Promise.reject(new Error(`Unexpected fetch to ${url}`));
+      }),
+    );
+    vi.stubGlobal(
+      "URL",
+      class FakeURL extends URL {
+        static createObjectURL = createObjectURL;
+        static revokeObjectURL = revokeObjectURL;
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("posts photo probabilities and exact symptom summary, caches the result, and never renders internal fields", async () => {
+    queueResponse("image", mockJsonResponse({ probabilities: PHOTO_PROBABILITIES }));
+    queueResponse("assess", mockJsonResponse(makeAssessResponse()));
+    render(<Chat />);
+
+    chooseFile(makePhoto());
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+    await completeIntake();
+
+    const continueButton = screen.getByRole("button", { name: "Continue" });
+    fireEvent.click(continueButton);
+    fireEvent.click(continueButton);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "High concern" })).toBeInTheDocument();
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const [url, options] = fetch.mock.calls[2];
+    expect(url).toBe("http://localhost:8000/assess");
+    expect(options.method).toBe("POST");
+    expect(JSON.parse(options.body)).toEqual({
+      image_probabilities: PHOTO_PROBABILITIES,
+      symptom_summary: SUMMARY,
+    });
+    expect(
+      screen.getByText("Screening aid only, not a medical diagnosis."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(DISCLAIMER)).toBeInTheDocument();
+    expect(screen.getByText("Your symptoms and your photo")).toBeInTheDocument();
+    expect(screen.getByAltText("Photo you added")).toHaveAttribute("src", "blob:photo-1");
+    expect(screen.getByRole("heading", { name: "High concern" })).toHaveFocus();
+
+    for (const forbidden of [
+      "TOP_CLASS_SENTINEL",
+      "FLAGGED_SENTINEL",
+      "THRESHOLDS_SENTINEL",
+    ]) {
+      expect(document.body.textContent).not.toContain(forbidden);
+    }
+  });
+
+  it("shows the slow-server note after 5 seconds while /assess is pending", async () => {
+    vi.useFakeTimers();
+    let resolveAssess;
+    queueResponse("image", mockJsonResponse({ probabilities: PHOTO_PROBABILITIES }));
+    queueResponse(
+      "assess",
+      () =>
+        new Promise((resolve) => {
+          resolveAssess = resolve;
+        }),
+    );
+    render(<Chat />);
+
+    await act(async () => {
+      chooseFile(makePhoto());
+      queueResponse("chat", mockJsonResponse(COMPLETE_RESPONSE));
+      await sendSymptom();
+    });
+    expect(screen.getByText("What I noted")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(screen.getByText("Preparing your result...")).toBeInTheDocument();
+    expect(
+      screen.queryByText("The server may be waking up, this can take up to a minute."),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(
+      screen.getByText("The server may be waking up, this can take up to a minute."),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveAssess(mockJsonResponse(makeAssessResponse()));
+    });
+    expect(screen.getByRole("heading", { name: "High concern" })).toBeInTheDocument();
+    expect(
+      screen.queryByText("The server may be waking up, this can take up to a minute."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a friendly /assess error and Retry re-calls /assess without duplicating inputs", async () => {
+    queueResponse("image", mockJsonResponse({ probabilities: PHOTO_PROBABILITIES }));
+    queueResponse(
+      "assess",
+      mockJsonResponse(
+        {
+          success: false,
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "The service is temporarily unavailable.",
+          },
+        },
+        { ok: false, status: 503 },
+      ),
+    );
+    queueResponse("assess", mockJsonResponse(makeAssessResponse()));
+    render(<Chat />);
+
+    chooseFile(makePhoto());
+    await waitFor(() => {
+      expect(screen.getByText("Photo added")).toBeInTheDocument();
+    });
+    await completeIntake();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The screening service may be waking up or is temporarily unavailable. Please try again shortly.",
+      );
+    });
+    expect(screen.queryByRole("heading", { name: "High concern" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "High concern" })).toBeInTheDocument();
+    });
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual(
+      JSON.parse(fetch.mock.calls[2][1].body),
+    );
+  });
+
+  it("never calls /assess or shows results during an emergency", async () => {
+    queueResponse(
+      "chat",
+      mockJsonResponse({
+        reply: "Please contact emergency services immediately.",
+        needs_more_info: false,
+        emergency: true,
+        emergency_categories: ["chest pain"],
+        symptom_summary: null,
+      }),
+    );
+    render(<Chat />);
+
+    fireEvent.change(screen.getByLabelText("Describe your symptom"), {
+      target: { value: "Chest pain and trouble breathing" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Please get medical help now")).toBeInTheDocument();
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Urgent" })).not.toBeInTheDocument();
+  });
+
+  it("Add a photo from a symptoms-only result returns to the banner and reassesses with the new photo", async () => {
+    const symptomsOnlyResult = makeAssessResponse({
+      risk_level: "low",
+      recommendation: "No strong warning signs were detected.",
+      reasons: [],
+      image_findings: null,
+      inputs_used: { image: false, symptoms: true },
+    });
+    queueResponse("assess", mockJsonResponse(symptomsOnlyResult));
+    queueResponse(
+      "image",
+      mockJsonResponse({
+        probabilities: NEW_PROBABILITIES,
+        top_class: "nv",
+      }),
+    );
+    queueResponse(
+      "assess",
+      mockJsonResponse(
+        makeAssessResponse({ risk_level: "moderate", recommendation: "Book an appointment." }),
+      ),
+    );
+    render(<Chat />);
+    await completeIntake();
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Low concern" })).toBeInTheDocument();
+    });
+    expect(screen.getByText("Your symptoms only. Adding a clear photo can give a better result.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a photo" }));
+    expect(screen.getByRole("region", { name: "Add a photo of the spot" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Low concern" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add photo" })).toHaveFocus();
+
+    chooseFile(makePhoto());
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Thanks, I received your photo. I will use it together with your symptoms in the next step.",
+        ),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Moderate concern" })).toBeInTheDocument();
+    });
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(fetch.mock.calls[3][1].body).image_probabilities).toEqual(
+      NEW_PROBABILITIES,
+    );
+    expect(screen.queryByRole("button", { name: "Add a photo" })).not.toBeInTheDocument();
+  });
+
+  it("Start over from the results screen clears all state, revokes the photo URL, and restores the greeting", async () => {
+    queueResponse("image", mockJsonResponse({ probabilities: PHOTO_PROBABILITIES }));
+    queueResponse("assess", mockJsonResponse(makeAssessResponse()));
+    render(<Chat />);
+
+    chooseFile(makePhoto());
+    await waitFor(() => {
+      expect(screen.getByText("Photo added")).toBeInTheDocument();
+    });
+    await completeIntake();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "High concern" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+
+    expect(screen.getByText(/Hello\. Please describe your symptom/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Describe your symptom")).toHaveValue("");
+    expect(screen.queryByRole("heading", { name: "High concern" })).not.toBeInTheDocument();
+    expect(screen.queryByText("What I noted")).not.toBeInTheDocument();
+    expect(screen.queryByAltText("Photo you added")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:photo-1");
+    expect(
+      screen.getByText("Screening aid only, not a medical diagnosis."),
+    ).toBeInTheDocument();
   });
 });

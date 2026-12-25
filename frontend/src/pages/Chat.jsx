@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { analyzeImage, sendChat } from "../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { analyzeImage, assess, sendChat } from "../api/client";
+import { EmergencyIcon, ErrorIcon, InfoIcon, PlusIcon } from "../components/Icons";
+import Result from "./Result";
 import { preparePhotoFile } from "../utils/photoFile";
 
 const MAX_MESSAGE_CHARS = 2000;
@@ -36,72 +38,6 @@ function checkIsNearBottom(container) {
   return (
     container.scrollHeight - container.scrollTop - container.clientHeight <=
     NEAR_BOTTOM_THRESHOLD_PX
-  );
-}
-
-function InfoIcon() {
-  return (
-    <svg
-      className="h-5 w-5 shrink-0 text-primary"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-    >
-      <circle cx="10" cy="10" r="8" />
-      <path d="M10 9v5M10 6.2h.01" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg
-      className="h-5 w-5 shrink-0 text-ink"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-    >
-      <path d="M10 4v12M4 10h12" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function EmergencyIcon() {
-  return (
-    <svg
-      className="h-5 w-5 shrink-0 text-primary-on-dark"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-    >
-      <polygon
-        points="7,2.5 13,2.5 17.5,7 17.5,13 13,17.5 7,17.5 2.5,13 2.5,7"
-        strokeLinejoin="round"
-      />
-      <path d="M10 6.5v4.5M10 13.5h.01" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ErrorIcon() {
-  return (
-    <svg
-      className="h-5 w-5 shrink-0 text-ink"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      aria-hidden="true"
-    >
-      <path d="M10 3 2.5 16.5h15L10 3Z" strokeLinejoin="round" />
-      <path d="M10 8v4M10 14.2h.01" strokeLinecap="round" />
-    </svg>
   );
 }
 
@@ -211,7 +147,12 @@ function Chat() {
   const [isSlowServer, setIsSlowServer] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [symptomSummary, setSymptomSummary] = useState(null);
-  const [showComingSoon, setShowComingSoon] = useState(false);
+  const [view, setView] = useState("chat");
+  const [assessResult, setAssessResult] = useState(null);
+  const [assessSignature, setAssessSignature] = useState(null);
+  const [assessError, setAssessError] = useState("");
+  const [isAssessing, setIsAssessing] = useState(false);
+  const [isAssessSlowServer, setIsAssessSlowServer] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [photoStatus, setPhotoStatus] = useState("none");
   const [photoFile, setPhotoFile] = useState(null);
@@ -224,6 +165,9 @@ function Chat() {
 
   const slowTimerRef = useRef(null);
   const photoSlowTimerRef = useRef(null);
+  const assessSlowTimerRef = useRef(null);
+  const assessRequestIdRef = useRef(0);
+  const resultHeadingRef = useRef(null);
   const photoUrlRef = useRef(null);
   const photoTurnIdRef = useRef(null);
   const photoRequestIdRef = useRef(0);
@@ -235,6 +179,8 @@ function Chat() {
   const hasMountedRef = useRef(false);
   const wasLoadingRef = useRef(false);
   const wasIntakeEndedRef = useRef(false);
+  const wasResultViewRef = useRef(false);
+  const hasMountedInputRef = useRef(false);
   const firstActionRef = useRef(null);
 
   const hasEmergency = turns.some((turn) => turn.emergency === true);
@@ -242,7 +188,15 @@ function Chat() {
   const isIntakeEnded = hasEmergency || isComplete;
   const showPhotoBanner = isComplete && !hasEmergency && photoStatus === "none";
   const canContinue =
-    isComplete && (photoStatus === "ready" || photoStatus === "skipped");
+    isComplete &&
+    !hasEmergency &&
+    (photoStatus === "ready" || photoStatus === "skipped");
+  const inputSignature = useMemo(
+    () => JSON.stringify([symptomSummary, imageResult]),
+    [symptomSummary, imageResult],
+  );
+  const cachedAssessResult =
+    assessSignature === inputSignature ? assessResult : null;
   const notedFields = getNotedFields(symptomSummary);
   const notedConcerns = getNotedConcerns(symptomSummary);
   const hasMissingFields = Array.isArray(symptomSummary?.missing_fields)
@@ -279,6 +233,10 @@ function Chat() {
       if (photoSlowTimerRef.current !== null) {
         clearTimeout(photoSlowTimerRef.current);
       }
+      if (assessSlowTimerRef.current !== null) {
+        clearTimeout(assessSlowTimerRef.current);
+      }
+      assessRequestIdRef.current += 1;
       if (photoUrlRef.current && typeof URL.revokeObjectURL === "function") {
         URL.revokeObjectURL(photoUrlRef.current);
       }
@@ -317,7 +275,6 @@ function Chat() {
     isLoading,
     errorMessage,
     symptomSummary,
-    showComingSoon,
     photoStatus,
     photoError,
     photoAccepted,
@@ -338,6 +295,21 @@ function Chat() {
     }
     wasIntakeEndedRef.current = isIntakeEnded;
   }, [isIntakeEnded]);
+
+  useEffect(() => {
+    if (!hasMountedInputRef.current) {
+      hasMountedInputRef.current = true;
+      return;
+    }
+    clearAssessCache();
+  }, [inputSignature]);
+
+  useEffect(() => {
+    if (view === "chat" && wasResultViewRef.current) {
+      firstActionRef.current?.focus();
+    }
+    wasResultViewRef.current = view === "result";
+  }, [view]);
 
   function scrollToBottom(behavior = getScrollBehavior()) {
     const container = scrollContainerRef.current;
@@ -446,7 +418,6 @@ function Chat() {
 
     setTurns(nextTurns);
     setInput("");
-    setShowComingSoon(false);
     void submitTurns(nextTurns);
   }
 
@@ -480,6 +451,86 @@ function Chat() {
       photoSlowTimerRef.current = null;
     }
     setIsPhotoSlowServer(false);
+  }
+
+  function clearAssessSlowTimer() {
+    if (assessSlowTimerRef.current !== null) {
+      clearTimeout(assessSlowTimerRef.current);
+      assessSlowTimerRef.current = null;
+    }
+    setIsAssessSlowServer(false);
+  }
+
+  function clearAssessCache() {
+    assessRequestIdRef.current += 1;
+    clearAssessSlowTimer();
+    setIsAssessing(false);
+    setAssessError("");
+    setAssessResult(null);
+    setAssessSignature(null);
+  }
+
+  async function runAssess(signature) {
+    const requestId = ++assessRequestIdRef.current;
+    setIsAssessing(true);
+    setAssessError("");
+    clearAssessSlowTimer();
+    assessSlowTimerRef.current = setTimeout(() => {
+      setIsAssessSlowServer(true);
+    }, SLOW_SERVER_DELAY_MS);
+
+    try {
+      const data = await assess({
+        imageProbabilities: imageResult?.probabilities ?? null,
+        symptomSummary,
+      });
+      if (requestId !== assessRequestIdRef.current) {
+        return;
+      }
+      setAssessResult(data);
+      setAssessSignature(signature);
+    } catch (error) {
+      if (requestId !== assessRequestIdRef.current) {
+        return;
+      }
+      setAssessError(
+        error?.message || "We couldn't prepare your result. Please try again.",
+      );
+    } finally {
+      if (requestId === assessRequestIdRef.current) {
+        clearAssessSlowTimer();
+        setIsAssessing(false);
+      }
+    }
+  }
+
+  function handleContinue() {
+    if (
+      hasEmergency ||
+      !isComplete ||
+      (photoStatus !== "ready" && photoStatus !== "skipped")
+    ) {
+      return;
+    }
+    setView("result");
+    if (cachedAssessResult || isAssessing) {
+      return;
+    }
+    void runAssess(inputSignature);
+  }
+
+  function handleAssessRetry() {
+    if (isAssessing || !isComplete || hasEmergency) {
+      return;
+    }
+    void runAssess(inputSignature);
+  }
+
+  function handleAddPhotoFromResult() {
+    clearAssessCache();
+    handleRemovePhoto();
+    setView("chat");
+    setShowJumpToLatest(false);
   }
 
   function revokePhotoUrl() {
@@ -608,10 +659,10 @@ function Chat() {
 
   function handleSkipPhoto() {
     setPhotoStatus("skipped");
-    setShowComingSoon(false);
   }
 
   function handleStartOver() {
+    clearAssessCache();
     clearSlowTimer();
     clearPhotoSlowTimer();
     photoRequestIdRef.current += 1;
@@ -628,11 +679,12 @@ function Chat() {
     setInput("");
     setErrorMessage("");
     setSymptomSummary(null);
-    setShowComingSoon(false);
+    setView("chat");
     setShowJumpToLatest(false);
     isNearBottomRef.current = true;
     wasLoadingRef.current = false;
     wasIntakeEndedRef.current = false;
+    wasResultViewRef.current = false;
     nextIdRef.current = 1;
   }
 
@@ -678,417 +730,429 @@ function Chat() {
         </header>
       </div>
 
-      <main className="relative flex min-h-0 flex-1 flex-col">
-        <div
-          ref={scrollContainerRef}
-          role="log"
-          aria-live="polite"
-          aria-label="Conversation"
-          tabIndex={0}
-          onScroll={handleScroll}
-          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-focus"
-        >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-md px-md py-md sm:px-lg sm:py-lg">
-            {/* Local greeting (never sent to /chat) */}
-            <div className="flex justify-start">
-              <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
-                <p className="text-caption-strong text-ink-muted-80">Assistant</p>
-                <p className="mt-xxs whitespace-pre-wrap">{LOCAL_GREETING}</p>
-              </div>
-            </div>
+      {view === "result" ? (
+        <Result
+          result={cachedAssessResult}
+          isLoading={isAssessing}
+          isSlowServer={isAssessSlowServer}
+          errorMessage={assessError}
+          symptomFields={notedFields}
+          notedConcerns={notedConcerns}
+          hasMissingFields={hasMissingFields}
+          photoUrl={photoUrl}
+          onRetry={handleAssessRetry}
+          onStartOver={handleStartOver}
+          onAddPhoto={handleAddPhotoFromResult}
+          headingRef={resultHeadingRef}
+        />
+      ) : (
+        <>
+          <main className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollContainerRef}
+              role="log"
+              aria-live="polite"
+              aria-label="Conversation"
+              tabIndex={0}
+              onScroll={handleScroll}
+              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-focus"
+            >
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-md px-md py-md sm:px-lg sm:py-lg">
+                {/* Local greeting (never sent to /chat) */}
+                <div className="flex justify-start">
+                  <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
+                    <p className="text-caption-strong text-ink-muted-80">Assistant</p>
+                    <p className="mt-xxs whitespace-pre-wrap">{LOCAL_GREETING}</p>
+                  </div>
+                </div>
 
-            {turns.map((turn) => {
-              if (turn.role === "photo") {
-                return (
-                  <div key={turn.id}>
-                    <div className="flex justify-end">
-                      <div className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-sm py-sm sm:max-w-[75%]">
-                        <p className="sr-only">You</p>
-                        <img
-                          src={photoUrl}
-                          alt="Photo you added"
-                          width="200"
-                          height="150"
-                          onLoad={handlePhotoImageLoad}
-                          className="block aspect-[4/3] h-auto w-[200px] max-w-full rounded-sm border border-hairline bg-canvas object-contain"
-                        />
-                        <p className="mt-xs text-caption text-ink-muted-80">
-                          Photo added
-                        </p>
-                        <div className="mt-xs flex flex-wrap gap-xs">
-                          <button
-                            type="button"
-                            onClick={openPhotoPicker}
-                            disabled={isPhotoUploading}
-                            className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
-                          >
-                            Replace
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleRemovePhoto}
-                            disabled={isPhotoUploading}
-                            className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
-                          >
-                            Remove
-                          </button>
+                {turns.map((turn) => {
+                  if (turn.role === "photo") {
+                    return (
+                      <div key={turn.id}>
+                        <div className="flex justify-end">
+                          <div className="max-w-[85%] rounded-lg border border-hairline bg-canvas-parchment px-sm py-sm sm:max-w-[75%]">
+                            <p className="sr-only">You</p>
+                            <img
+                              src={photoUrl}
+                              alt="Photo you added"
+                              width="200"
+                              height="150"
+                              onLoad={handlePhotoImageLoad}
+                              className="block aspect-[4/3] h-auto w-[200px] max-w-full rounded-sm border border-hairline bg-canvas object-contain"
+                            />
+                            <p className="mt-xs text-caption text-ink-muted-80">
+                              Photo added
+                            </p>
+                            <div className="mt-xs flex flex-wrap gap-xs">
+                              <button
+                                type="button"
+                                onClick={openPhotoPicker}
+                                disabled={isPhotoUploading}
+                                className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
+                              >
+                                Replace
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleRemovePhoto}
+                                disabled={isPhotoUploading}
+                                className="min-h-[44px] rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80 disabled:text-ink-muted-80"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
                         </div>
+                        {photoAccepted && (
+                          <div className="mt-sm flex justify-start">
+                            <div
+                              role="status"
+                              aria-live="polite"
+                              className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
+                            >
+                              <p className="text-caption-strong text-ink-muted-80">
+                                Assistant
+                              </p>
+                              <p className="mt-xxs whitespace-pre-wrap">
+                                {PHOTO_SUCCESS_MESSAGE}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (turn.role === "user") {
+                    return (
+                      <div key={turn.id} className="flex justify-end">
+                        <div className="max-w-[85%] break-words rounded-lg bg-primary px-md py-sm text-body text-on-primary sm:max-w-[75%]">
+                          <p className="sr-only">You</p>
+                          <p className="whitespace-pre-wrap">{turn.content}</p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (turn.emergency) {
+                    return (
+                      <div key={turn.id} className="flex justify-start">
+                        <div
+                          role="alert"
+                          className="w-full max-w-[90%] break-words rounded-lg border-2 border-primary-on-dark bg-surface-tile-1 px-md py-md text-on-dark sm:max-w-[80%]"
+                        >
+                          <div className="flex items-center gap-xs">
+                            <EmergencyIcon />
+                            <span className="text-caption-strong text-primary-on-dark">
+                              Please get medical help now
+                            </span>
+                          </div>
+                          <p className="mt-xs whitespace-pre-wrap text-body text-on-dark">
+                            {turn.content}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={turn.id} className="flex justify-start">
+                      <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
+                        <p className="text-caption-strong text-ink-muted-80">
+                          Assistant
+                        </p>
+                        <p className="mt-xxs whitespace-pre-wrap">{turn.content}</p>
                       </div>
                     </div>
-                    {photoAccepted && (
-                      <div className="mt-sm flex justify-start">
-                        <div
-                          role="status"
-                          aria-live="polite"
-                          className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
-                        >
-                          <p className="text-caption-strong text-ink-muted-80">
-                            Assistant
-                          </p>
-                          <p className="mt-xxs whitespace-pre-wrap">
-                            {PHOTO_SUCCESS_MESSAGE}
-                          </p>
-                        </div>
-                      </div>
+                  );
+                })}
+
+                {isLoading && (
+                  <div className="flex justify-start">
+                    <div
+                      role="status"
+                      className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
+                    >
+                      <p>Assistant is typing...</p>
+                      {isSlowServer && (
+                        <p className="mt-xxs text-caption text-ink">
+                          The server may be waking up, this can take up to a minute.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isPhotoUploading && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
+                  >
+                    <p>Checking your photo...</p>
+                    {isPhotoSlowServer && (
+                      <p className="mt-xxs text-caption text-ink">
+                        The server may be waking up, this can take up to a minute.
+                      </p>
                     )}
                   </div>
-                );
-              }
-
-              if (turn.role === "user") {
-                return (
-                  <div key={turn.id} className="flex justify-end">
-                    <div className="max-w-[85%] break-words rounded-lg bg-primary px-md py-sm text-body text-on-primary sm:max-w-[75%]">
-                      <p className="sr-only">You</p>
-                      <p className="whitespace-pre-wrap">{turn.content}</p>
-                    </div>
-                  </div>
-                );
-              }
-
-              if (turn.emergency) {
-                return (
-                  <div key={turn.id} className="flex justify-start">
-                    <div
-                      role="alert"
-                      className="w-full max-w-[90%] break-words rounded-lg border-2 border-primary-on-dark bg-surface-tile-1 px-md py-md text-on-dark sm:max-w-[80%]"
-                    >
-                      <div className="flex items-center gap-xs">
-                        <EmergencyIcon />
-                        <span className="text-caption-strong text-primary-on-dark">
-                          Please get medical help now
-                        </span>
-                      </div>
-                      <p className="mt-xs whitespace-pre-wrap text-body text-on-dark">
-                        {turn.content}
-                      </p>
-                    </div>
-                  </div>
-                );
-              }
-
-              return (
-                <div key={turn.id} className="flex justify-start">
-                  <div className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]">
-                    <p className="text-caption-strong text-ink-muted-80">
-                      Assistant
-                    </p>
-                    <p className="mt-xxs whitespace-pre-wrap">{turn.content}</p>
-                  </div>
-                </div>
-              );
-            })}
-
-            {isLoading && (
-              <div className="flex justify-start">
-                <div
-                  role="status"
-                  className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
-                >
-                  <p>Assistant is typing...</p>
-                  {isSlowServer && (
-                    <p className="mt-xxs text-caption text-ink">
-                      The server may be waking up, this can take up to a minute.
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {isPhotoUploading && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-caption text-ink-muted-80 sm:max-w-[75%]"
-              >
-                <p>Checking your photo...</p>
-                {isPhotoSlowServer && (
-                  <p className="mt-xxs text-caption text-ink">
-                    The server may be waking up, this can take up to a minute.
-                  </p>
                 )}
-              </div>
-            )}
 
-            {photoError && (
-              <div
-                role="alert"
-                aria-live="assertive"
-                className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
-              >
-                <div className="flex min-w-0 items-center gap-xs">
-                  <ErrorIcon />
-                  <p className="break-words text-caption text-ink">{photoError}</p>
-                </div>
-                <div className="flex flex-wrap gap-xs">
-                  {photoFile && (
+                {photoError && (
+                  <div
+                    role="alert"
+                    aria-live="assertive"
+                    className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
+                  >
+                    <div className="flex min-w-0 items-center gap-xs">
+                      <ErrorIcon />
+                      <p className="break-words text-caption text-ink">{photoError}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-xs">
+                      {photoFile && (
+                        <button
+                          type="button"
+                          onClick={handleRetryPhoto}
+                          disabled={isPhotoUploading}
+                          className="min-h-[44px] shrink-0 rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
+                        >
+                          Retry
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleRemovePhoto}
+                        disabled={isPhotoUploading}
+                        className="min-h-[44px] shrink-0 rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {errorMessage && (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
+                  >
+                    <div className="flex min-w-0 items-center gap-xs">
+                      <ErrorIcon />
+                      <p className="break-words text-caption text-ink">{errorMessage}</p>
+                    </div>
                     <button
                       type="button"
-                      onClick={handleRetryPhoto}
-                      disabled={isPhotoUploading}
+                      onClick={handleRetry}
+                      disabled={isLoading}
                       className="min-h-[44px] shrink-0 rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
                     >
                       Retry
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleRemovePhoto}
-                    disabled={isPhotoUploading}
-                    className="min-h-[44px] shrink-0 rounded-md border border-hairline bg-surface-pearl px-[14px] py-xs text-caption text-ink-muted-80"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            )}
+                  </div>
+                )}
 
-            {errorMessage && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-sm rounded-lg border border-ink bg-canvas-parchment px-md py-sm"
-              >
-                <div className="flex min-w-0 items-center gap-xs">
-                  <ErrorIcon />
-                  <p className="break-words text-caption text-ink">{errorMessage}</p>
-                </div>
+                {isComplete && (
+                  <section
+                    aria-label="What I noted"
+                    className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
+                  >
+                    <h2 className="text-body-strong text-ink">What I noted</h2>
+                    <dl className="mt-xs space-y-xxs">
+                      {notedFields.map(({ label, value }) => (
+                        <div key={label} className="flex flex-wrap items-baseline gap-xs">
+                          <dt className="text-caption-strong text-ink">{label}:</dt>
+                          <dd
+                            className={`break-words text-body ${
+                              value === NOT_PROVIDED ? "text-ink-muted-80" : "text-ink"
+                            }`}
+                          >
+                            {value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {notedConcerns.length > 0 && (
+                      <div className="mt-sm">
+                        <h3 className="text-caption-strong text-ink">
+                          Other details mentioned
+                        </h3>
+                        <ul className="mt-xxs list-disc space-y-xxs pl-lg text-body text-ink">
+                          {notedConcerns.map((item, index) => (
+                            <li key={`${index}-${item}`} className="break-words">
+                              {item}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {showPhotoBanner && (
+                  <section
+                    aria-label="Add a photo of the spot"
+                    className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
+                  >
+                    <div className="flex items-start gap-xs">
+                      <InfoIcon />
+                      <div className="min-w-0">
+                        <h2 className="text-body-strong text-ink">
+                          Add a photo of the spot
+                        </h2>
+                        <p className="mt-xxs text-caption text-ink-muted-80">
+                          A clear, well-lit, close-up photo helps this tool give a
+                          better result.
+                        </p>
+                        <ul className="mt-xs list-disc space-y-xxs pl-lg text-caption text-ink">
+                          {PHOTO_TIPS.map((tip) => (
+                            <li key={tip}>{tip}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                    <div className="mt-sm flex flex-wrap gap-xs">
+                      <button
+                        ref={firstActionRef}
+                        type="button"
+                        onClick={openPhotoPicker}
+                        className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
+                      >
+                        Add photo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSkipPhoto}
+                        className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
+                      >
+                        Skip for now
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {isComplete && photoStatus === "skipped" && (
+                  <div className="flex justify-start">
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
+                    >
+                      <p className="text-caption-strong text-ink-muted-80">
+                        Assistant
+                      </p>
+                      <p className="mt-xxs whitespace-pre-wrap">{PHOTO_SKIP_MESSAGE}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {showJumpToLatest && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-sm flex justify-center px-md">
                 <button
                   type="button"
-                  onClick={handleRetry}
-                  disabled={isLoading}
-                  className="min-h-[44px] shrink-0 rounded-pill border border-primary bg-canvas px-md py-xs text-caption-strong text-primary disabled:border-hairline disabled:text-ink-muted-80"
+                  onClick={handleJumpToLatest}
+                  className="pointer-events-auto min-h-[44px] rounded-pill border border-hairline bg-canvas px-md py-xs text-caption-strong text-primary"
                 >
-                  Retry
+                  Jump to latest
                 </button>
               </div>
             )}
+          </main>
 
-            {isComplete && (
-              <section
-                aria-label="What I noted"
-                className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
-              >
-                <h2 className="text-body-strong text-ink">What I noted</h2>
-                <dl className="mt-xs space-y-xxs">
-                  {notedFields.map(({ label, value }) => (
-                    <div key={label} className="flex flex-wrap items-baseline gap-xs">
-                      <dt className="text-caption-strong text-ink">{label}:</dt>
-                      <dd
-                        className={`break-words text-body ${
-                          value === NOT_PROVIDED ? "text-ink-muted-80" : "text-ink"
-                        }`}
-                      >
-                        {value}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-                {notedConcerns.length > 0 && (
-                  <div className="mt-sm">
-                    <h3 className="text-caption-strong text-ink">
-                      Other details mentioned
-                    </h3>
-                    <ul className="mt-xxs list-disc space-y-xxs pl-lg text-body text-ink">
-                      {notedConcerns.map((item, index) => (
-                        <li key={`${index}-${item}`} className="break-words">
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </section>
-            )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png"
+            aria-label="Choose a photo"
+            tabIndex={-1}
+            onChange={handlePhotoSelected}
+            className="sr-only"
+          />
 
-            {showPhotoBanner && (
-              <section
-                aria-label="Add a photo of the spot"
-                className="rounded-lg border border-hairline bg-canvas-parchment p-md text-ink"
-              >
-                <div className="flex items-start gap-xs">
+          {isIntakeEnded ? (
+            <div className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm">
+              {isComplete && hasMissingFields && (
+                <div className="mx-auto mb-xs flex w-full max-w-3xl items-center gap-xs">
                   <InfoIcon />
-                  <div className="min-w-0">
-                    <h2 className="text-body-strong text-ink">
-                      Add a photo of the spot
-                    </h2>
-                    <p className="mt-xxs text-caption text-ink-muted-80">
-                      A clear, well-lit, close-up photo helps this tool give a
-                      better result.
-                    </p>
-                    <ul className="mt-xs list-disc space-y-xxs pl-lg text-caption text-ink">
-                      {PHOTO_TIPS.map((tip) => (
-                        <li key={tip}>{tip}</li>
-                      ))}
-                    </ul>
-                  </div>
+                  <p className="text-caption text-ink-muted-80">
+                    Some details are missing, so the result may be less reliable.
+                  </p>
                 </div>
-                <div className="mt-sm flex flex-wrap gap-xs">
+              )}
+              <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-sm">
+                {canContinue && (
                   <button
                     ref={firstActionRef}
                     type="button"
-                    onClick={openPhotoPicker}
+                    onClick={handleContinue}
                     className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
                   >
-                    Add photo
+                    Continue
                   </button>
+                )}
+                <button
+                  ref={isIntakeEnded && !showPhotoBanner && !canContinue ? firstActionRef : undefined}
+                  type="button"
+                  onClick={handleStartOver}
+                  className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
+                >
+                  Start over
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleFormSubmit}
+              className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm"
+            >
+              <div className="mx-auto w-full max-w-3xl">
+                <label
+                  htmlFor="symptom-chat-input"
+                  className="block text-caption-strong text-ink"
+                >
+                  Describe your symptom
+                </label>
+                <div className="mt-xs flex items-start gap-xs">
                   <button
                     type="button"
-                    onClick={handleSkipPhoto}
-                    className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
+                    aria-label="Add a photo"
+                    onClick={openPhotoPicker}
+                    disabled={isLoading || isPhotoUploading}
+                    className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border border-hairline bg-canvas-parchment text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:text-ink-muted-80"
                   >
-                    Skip for now
+                    <PlusIcon />
+                  </button>
+                  <textarea
+                    ref={textareaRef}
+                    id="symptom-chat-input"
+                    rows={1}
+                    maxLength={MAX_MESSAGE_CHARS}
+                    value={input}
+                    onChange={handleInputChange}
+                    onKeyDown={handleKeyDown}
+                    disabled={isLoading || isPhotoUploading}
+                    placeholder="Type your symptom details here..."
+                    className="max-h-[150px] min-h-[44px] min-w-0 flex-1 resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
+                  />
+                </div>
+                <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
+                  <span className="text-caption text-ink-muted-80">
+                    {input.length} / {MAX_MESSAGE_CHARS}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={isSendDisabled}
+                    className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:bg-surface-chip-translucent disabled:text-ink-muted-80"
+                  >
+                    Send
                   </button>
                 </div>
-              </section>
-            )}
-
-            {isComplete && photoStatus === "skipped" && (
-              <div className="flex justify-start">
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="max-w-[85%] break-words rounded-lg border border-hairline bg-canvas-parchment px-md py-sm text-body text-ink sm:max-w-[75%]"
-                >
-                  <p className="text-caption-strong text-ink-muted-80">
-                    Assistant
-                  </p>
-                  <p className="mt-xxs whitespace-pre-wrap">{PHOTO_SKIP_MESSAGE}</p>
-                </div>
               </div>
-            )}
-          </div>
-        </div>
-
-        {showJumpToLatest && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-sm flex justify-center px-md">
-            <button
-              type="button"
-              onClick={handleJumpToLatest}
-              className="pointer-events-auto min-h-[44px] rounded-pill border border-hairline bg-canvas px-md py-xs text-caption-strong text-primary"
-            >
-              Jump to latest
-            </button>
-          </div>
-        )}
-      </main>
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png"
-        aria-label="Choose a photo"
-        tabIndex={-1}
-        onChange={handlePhotoSelected}
-        className="sr-only"
-      />
-
-      {isIntakeEnded ? (
-        <div className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm">
-          {isComplete && hasMissingFields && (
-            <div className="mx-auto mb-xs flex w-full max-w-3xl items-center gap-xs">
-              <InfoIcon />
-              <p className="text-caption text-ink-muted-80">
-                Some details are missing, so the result may be less reliable.
-              </p>
-            </div>
+            </form>
           )}
-          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-sm">
-            {canContinue && (
-              <>
-                <button
-                  ref={firstActionRef}
-                  type="button"
-                  onClick={() => setShowComingSoon(true)}
-                  className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary"
-                >
-                  Continue
-                </button>
-                {showComingSoon && (
-                  <p role="status" className="text-caption text-ink-muted-80">
-                    Next step coming soon
-                  </p>
-                )}
-              </>
-            )}
-            <button
-              ref={isIntakeEnded && !showPhotoBanner && !canContinue ? firstActionRef : undefined}
-              type="button"
-              onClick={handleStartOver}
-              className="min-h-[44px] rounded-pill border border-primary bg-canvas px-[22px] py-[11px] text-body text-primary"
-            >
-              Start over
-            </button>
-          </div>
-        </div>
-      ) : (
-        <form
-          onSubmit={handleFormSubmit}
-          className="shrink-0 border-t border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-sm"
-        >
-          <div className="mx-auto w-full max-w-3xl">
-            <label
-              htmlFor="symptom-chat-input"
-              className="block text-caption-strong text-ink"
-            >
-              Describe your symptom
-            </label>
-            <div className="mt-xs flex items-start gap-xs">
-              <button
-                type="button"
-                aria-label="Add a photo"
-                onClick={openPhotoPicker}
-                disabled={isLoading || isPhotoUploading}
-                className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border border-hairline bg-canvas-parchment text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-focus disabled:text-ink-muted-80"
-              >
-                <PlusIcon />
-              </button>
-              <textarea
-                ref={textareaRef}
-                id="symptom-chat-input"
-                rows={1}
-                maxLength={MAX_MESSAGE_CHARS}
-                value={input}
-                onChange={handleInputChange}
-                onKeyDown={handleKeyDown}
-                disabled={isLoading || isPhotoUploading}
-                placeholder="Type your symptom details here..."
-                className="max-h-[150px] min-h-[44px] min-w-0 flex-1 resize-none overflow-y-auto rounded-sm border border-hairline bg-canvas p-sm text-body text-ink placeholder:text-ink-muted-80 disabled:bg-canvas-parchment disabled:text-ink-muted-80"
-              />
-            </div>
-            <div className="mt-xs flex flex-wrap items-center justify-between gap-sm">
-              <span className="text-caption text-ink-muted-80">
-                {input.length} / {MAX_MESSAGE_CHARS}
-              </span>
-              <button
-                type="submit"
-                disabled={isSendDisabled}
-                className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:bg-surface-chip-translucent disabled:text-ink-muted-80"
-              >
-                Send
-              </button>
-            </div>
-          </div>
-        </form>
+        </>
       )}
     </div>
   );
