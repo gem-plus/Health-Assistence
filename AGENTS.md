@@ -212,3 +212,8 @@ and tell me about the conflict.
      check every state: low, moderate, high, urgent, loading, error, and
      missing image.
   3. Fix accessibility problems found, then summarize what you changed.
+- Heavy visual components (WebGL, shaders, 3D) must be lazy-loaded with a
+  dynamic import, mounted only on the landing view, skipped for
+  reduced-motion, no-WebGL, data-saver, or low-spec devices (use the CSS
+  fallback), and fully disposed (animation loop cancelled, WebGL context
+  released, canvas removed) when the user leaves the landing view.

@@ -28,6 +28,17 @@
     height: 100%;
   }
 
+  /* The chat/result shell locks the viewport; the landing page scrolls normally. */
+  html.landing-view,
+  body.landing-view {
+    height: auto;
+    overflow: auto;
+  }
+
+  html.landing-view #root {
+    height: auto;
+  }
+
   :focus-visible {
     outline: 2px solid #0071e3;
     outline-offset: 2px;
