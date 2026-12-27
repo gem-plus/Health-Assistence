@@ -2,6 +2,7 @@ const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const CHAT_TIMEOUT_MS = 90_000;
 const IMAGE_TIMEOUT_MS = 90_000;
 const ASSESS_TIMEOUT_MS = 90_000;
+const READY_TIMEOUT_MS = 70_000;
 
 export class ApiError extends Error {
   constructor(message, { status = null, code = "UNKNOWN_ERROR", details = null } = {}) {
@@ -248,6 +249,49 @@ function mapAssessError(error) {
     code,
     details,
   });
+}
+
+/**
+ * Check whether the orchestrator and its downstream dependencies are ready.
+ * Never logs response bodies.
+ */
+export async function getReady() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), READY_TIMEOUT_MS);
+
+  let response;
+  try {
+    response = await fetch(`${getApiBaseUrl()}/ready`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw new ApiError(
+        "The service is taking longer than expected to wake up. Please try again.",
+        { code: "TIMEOUT" },
+      );
+    }
+    throw new ApiError(
+      "Unable to reach the screening service. Please check your connection and try again.",
+      { code: "NETWORK_ERROR" },
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    throw new ApiError(
+      "Received an unexpected response from the screening service. Please try again.",
+      { status: response.status, code: "INVALID_RESPONSE" },
+    );
+  }
 }
 
 /**

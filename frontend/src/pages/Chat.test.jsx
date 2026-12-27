@@ -27,6 +27,29 @@ describe("Chat screen", () => {
     ).toBeInTheDocument();
   });
 
+  it("blocks sending and shows waking overlay when service is not ready", () => {
+    render(<Chat view="chat" isReady={false} serviceStatus="waking" />);
+    expect(
+      screen.getByText("Service is not ready yet. It may take a minute to wake up."),
+    ).toBeInTheDocument();
+    const input = screen.getByLabelText("Describe your symptom");
+    const sendButton = screen.getByRole("button", { name: "Send" });
+    fireEvent.change(input, { target: { value: "I have a spot on my arm." } });
+    expect(sendButton).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("shows service status only in chat view", () => {
+    const { rerender } = render(
+      <Chat view="chat" isReady={false} serviceStatus="waking" />,
+    );
+    expect(screen.getByLabelText("Service status")).toBeInTheDocument();
+
+    rerender(<Chat view="result" isReady={false} serviceStatus="waking" />);
+    expect(screen.queryByLabelText("Service status")).not.toBeInTheDocument();
+  });
+
   it("sends only user and assistant turns (excluding the local greeting) in POST /chat", async () => {
     fetch
       .mockReturnValueOnce(
@@ -1822,3 +1845,5 @@ describe("Results screen integration", () => {
     ).toBeInTheDocument();
   });
 });
+
+

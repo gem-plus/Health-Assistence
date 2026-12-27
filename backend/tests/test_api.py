@@ -149,3 +149,70 @@ def test_image_screen_retries_timeout_then_returns_safe_502(monkeypatch) -> None
             "details": None,
         },
     }
+
+def test_ready_returns_200_when_dependency_health_is_ok(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://model.example/health"
+        return httpx.Response(200, json={"status": "ok"})
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example/")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "dependencies": [{"name": "model_service", "ok": True}],
+    }
+
+
+def test_ready_returns_503_when_dependency_health_is_not_ok(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"status": "error"})
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["success"] is False
+    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_ready_returns_503_when_dependency_health_times_out(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setenv("MODEL_SERVICE_URL", "https://model.example")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda timeout: original_client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_ready_returns_503_when_model_service_url_missing(monkeypatch) -> None:
+    monkeypatch.delenv("MODEL_SERVICE_URL", raising=False)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"

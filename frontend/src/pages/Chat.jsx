@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { analyzeImage, assess, sendChat } from "../api/client";
 import DisclaimerBanner from "../components/DisclaimerBanner";
 import { EmergencyIcon, ErrorIcon, InfoIcon, PlusIcon } from "../components/Icons";
+import ServiceStatus from "../components/ServiceStatus";
 import Result from "./Result";
 import { preparePhotoFile } from "../utils/photoFile";
 
@@ -141,7 +142,13 @@ function getNotedConcerns(summary) {
   );
 }
 
-function Chat({ view: controlledView, onViewChange }) {
+function Chat({
+  view: controlledView,
+  onViewChange,
+  isReady = true,
+  serviceStatus = "ready",
+  onRetryReady,
+}) {
   const [turns, setTurns] = useState([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -406,6 +413,7 @@ function Chat({ view: controlledView, onViewChange }) {
   function handleSend() {
     const trimmed = input.trim();
     if (
+      !isReady ||
       isIntakeEnded ||
       !trimmed ||
       trimmed.length > MAX_MESSAGE_CHARS ||
@@ -694,7 +702,9 @@ function Chat({ view: controlledView, onViewChange }) {
     nextIdRef.current = 1;
   }
 
+  const showServiceOverlay = view === "chat" && !isReady;
   const isSendDisabled =
+    !isReady ||
     isLoading ||
     isPhotoUploading ||
     input.trim().length === 0 ||
@@ -707,21 +717,30 @@ function Chat({ view: controlledView, onViewChange }) {
         <DisclaimerBanner />
 
         <header className="border-b border-hairline bg-canvas px-md py-xs sm:px-lg sm:py-md">
-          <div className="mx-auto flex w-full max-w-3xl items-center gap-sm">
-            <img
-              src="/logos/logo-transparent.avif"
-              alt=""
-              aria-hidden="true"
-              className="h-8 w-8 shrink-0 rounded-sm object-contain"
-            />
-            <div className="min-w-0">
-              <h1 className="font-display text-tagline text-ink sm:text-display-md">
-                Symptom Screening Chat
-              </h1>
-              <p className="mt-xxs text-caption text-ink-muted-80">
-                Conversation stays in memory only and is cleared when you leave this page.
-              </p>
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-sm">
+            <div className="flex min-w-0 items-center gap-sm">
+              <img
+                src="/logos/logo-transparent.avif"
+                alt=""
+                aria-hidden="true"
+                className="h-8 w-8 shrink-0 rounded-sm object-contain"
+              />
+              <div className="min-w-0">
+                <h1 className="font-display text-tagline text-ink sm:text-display-md">
+                  Symptom Screening Chat
+                </h1>
+                <p className="mt-xxs text-caption text-ink-muted-80">
+                  Conversation stays in memory only and is cleared when you leave this page.
+                </p>
+              </div>
             </div>
+            {view === "chat" && (
+              <ServiceStatus
+                status={serviceStatus}
+                onRetry={onRetryReady}
+                className="shrink-0"
+              />
+            )}
           </div>
         </header>
       </div>
@@ -1137,13 +1156,24 @@ function Chat({ view: controlledView, onViewChange }) {
                   <span className="text-caption text-ink-muted-80">
                     {input.length} / {MAX_MESSAGE_CHARS}
                   </span>
-                  <button
-                    type="submit"
-                    disabled={isSendDisabled}
-                    className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:bg-surface-chip-translucent disabled:text-ink-muted-80"
-                  >
-                    Send
-                  </button>
+                  <div className="group relative inline-flex">
+                    <button
+                      type="submit"
+                      disabled={isSendDisabled}
+                      className="min-h-[44px] rounded-pill bg-primary px-[22px] py-[11px] text-body text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      Send
+                    </button>
+                    {showServiceOverlay && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="pointer-events-none absolute bottom-full right-0 z-20 mb-2 hidden w-[min(18rem,calc(100vw-2rem))] rounded-md border border-hairline bg-canvas px-sm py-xs text-caption text-ink shadow-sm group-hover:block group-focus-within:block"
+                      >
+                        Service is not ready yet. It may take a minute to wake up.
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </form>
@@ -1155,3 +1185,10 @@ function Chat({ view: controlledView, onViewChange }) {
 }
 
 export default Chat;
+
+
+
+
+
+
+

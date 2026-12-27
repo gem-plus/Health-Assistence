@@ -67,7 +67,11 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         """Return a trimmed list of origins configured in ALLOWED_ORIGINS."""
-        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.allowed_origins.split(",")
+            if origin.strip()
+        ]
 
     @property
     def llm_model_list(self) -> list[str]:

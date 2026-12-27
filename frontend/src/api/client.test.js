@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, analyzeImage, assess, sendChat } from "./client";
+import { ApiError, analyzeImage, assess, getReady, sendChat } from "./client";
 
 function mockResponse(body, { ok = true, status = 200 } = {}) {
   return {
@@ -402,5 +402,63 @@ describe("assess", () => {
       code: "INVALID_RESPONSE",
       message: "We couldn't prepare your result. Please try again.",
     });
+  });
+});
+
+
+describe("getReady", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("returns ready payload on 200", async () => {
+    const success = { status: "ok", dependencies: [{ name: "model_service", ok: true }] };
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(success));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getReady()).resolves.toEqual(success);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/ready",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("throws ApiError on 503 not ready", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockResponse(
+        { success: false, error: { code: "SERVICE_UNAVAILABLE", message: "The service is not ready yet." } },
+        { ok: false, status: 503 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getReady()).rejects.toMatchObject({
+      name: "ApiError",
+      status: 503,
+      code: "SERVICE_UNAVAILABLE",
+    });
+  });
+
+  it("maps timeout to friendly ApiError", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementationOnce((_url, options) => {
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener("abort", () => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = getReady();
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "ApiError",
+      code: "TIMEOUT",
+    });
+    await vi.advanceTimersByTimeAsync(70_000);
+    await assertion;
   });
 });

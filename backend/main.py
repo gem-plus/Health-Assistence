@@ -13,7 +13,7 @@ from core.exceptions import (
     AppException,
     error_response,
 )
-from routes import assess, chat, image_screen
+from routes import assess, chat, image_screen, ready
 from settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,7 @@ app.add_middleware(
 app.include_router(chat.router)
 app.include_router(image_screen.router)
 app.include_router(assess.router)
+app.include_router(ready.router)
 
 # Static status → (code, safe user-facing message) map. Never echoes exception details.
 _HTTP_ERROR_MAP: dict[int, tuple[str, str]] = {
